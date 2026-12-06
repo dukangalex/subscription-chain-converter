@@ -86,6 +86,101 @@ def _apply_transport(node, q):
     elif net == "grpc":
         if q.get("serviceName"):
             node["grpc-opts"] = {"grpc-service-name": q["serviceName"][0]}
+    elif net == "xhttp":
+        # XHTTP: capture the full parameter set so emitters can
+        # either keep the node native (Mihomo, opt-in) or degrade
+        # it to WebSocket with path/host intact (everywhere else).
+        # The xmux connection-reuse settings ride in the "extra"
+        # JSON (Xray-style keys) and map to Mihomo's reuse-settings
+        # (kebab-case keys). Mirrors the CF edition's applyTransport.
+        xh = {}
+        if q.get("path"):
+            xh["path"] = q["path"][0]
+        if q.get("host"):
+            xh["host"] = q["host"][0]
+        xh["mode"] = (q.get("mode") or ["auto"])[0] or "auto"
+        # The deployment target is a Cloudflare-fronted Worker, and
+        # the CF edge rejects POSTs carrying Content-Type:
+        # application/grpc (verified live 2026-12-06 by the
+        # integration edition); no-grpc-header turns it off.
+        xh["no-grpc-header"] = True
+        extra = (q.get("extra") or [None])[0]
+        if extra:
+            try:
+                ex = json.loads(extra) or {}
+                # x-padding-obfs-mode is the master switch: Mihomo
+                # only honors the padding key/header/placement when
+                # it is true; without it the server-side feature
+                # check never matches.
+                if ex.get("xPaddingObfsMode"):
+                    xh["x-padding-obfs-mode"] = True
+                for src, dst in (
+                        ("xPaddingKey", "x-padding-key"),
+                        ("xPaddingHeader", "x-padding-header"),
+                        ("xPaddingPlacement", "x-padding-placement"),
+                        ("xPaddingMethod", "x-padding-method")):
+                    if ex.get(src):
+                        xh[dst] = str(ex[src])
+                xm = ex.get("xmux")
+                if isinstance(xm, dict):
+                    rs = {}
+                    for src, dst in (
+                            ("maxConnections", "max-connections"),
+                            ("maxConcurrency", "max-concurrency"),
+                            ("cMaxReuseTimes", "c-max-reuse-times"),
+                            ("hMaxRequestTimes", "h-max-request-times"),
+                            ("hMaxReusableSecs", "h-max-reusable-secs"),
+                            ("hKeepAlivePeriod", "h-keep-alive-period")):
+                        v = xm.get(src)
+                        if v is not None and v != "":
+                            rs[dst] = v
+                    if rs:
+                        xh["reuse-settings"] = rs
+            except Exception:
+                pass  # malformed extra: path/host/mode still apply
+        node["xhttp-opts"] = xh
+        if q.get("alpn"):
+            node["alpn"] = [s.strip() for s in q["alpn"][0].split(",")
+                            if s.strip()]
+
+
+def _apply_xhttp_policy(nodes, target):
+    """Mirror of the CF edition's applyXhttpPolicy. Native XHTTP is
+    kept only for clash output when this deployment opts in via the
+    XHTTP_NATIVE=1 environment variable (older Mihomo kernels
+    reject xhttp nodes outright, so the default protects them);
+    v2ray share links always keep it. Kept-native nodes are forced
+    to packet-up: the stream modes send one never-ending request
+    body, which the Cloudflare edge holds and resets before it can
+    reach a Worker (integration edition, measured 2026-12-06), and
+    packet-up is equally standard against a native Xray server.
+    Everywhere else the node degrades to WebSocket with the same
+    path/host, which the same endpoint accepts."""
+    native = (os.environ.get("XHTTP_NATIVE") == "1"
+              and target == "clash")
+    if native or target == "v2ray":
+        for n in nodes:
+            if str(n.get("network") or "").lower() != "xhttp":
+                continue
+            n.setdefault("xhttp-opts", {})["mode"] = "packet-up"
+        return nodes
+    for n in nodes:
+        if str(n.get("network") or "").lower() != "xhttp":
+            continue
+        xh = n.get("xhttp-opts") or {}
+        ws = {}
+        if xh.get("path"):
+            ws["path"] = xh["path"]
+        if xh.get("host"):
+            ws["headers"] = {"Host": xh["host"]}
+        n["network"] = "ws"
+        if ws:
+            n["ws-opts"] = ws
+        else:
+            n.pop("ws-opts", None)
+        n.pop("xhttp-opts", None)
+        n.pop("alpn", None)
+    return nodes
 
 
 def _apply_tls_uri(node, q):
@@ -929,6 +1024,7 @@ def _build_config_impl(target, items):
     if not nodes:
         raise ValueError("没有可用节点")
     plain_nodes, rename_map = _prepare_plain_nodes(nodes)
+    _apply_xhttp_policy(plain_nodes, target)
     if not plain_nodes:
         raise ValueError("没有可用节点")
     if target == "singbox":
@@ -2281,9 +2377,9 @@ def merge_text_chain(target, entry_items, exit_items):
         return (_run_textchain(target, [], xnodes),
                 "text/plain; charset=utf-8")
     STAGE["cur"] = "entry-convert"
-    enodes = gather(entry_items)
+    enodes = _apply_xhttp_policy(gather(entry_items), target)
     STAGE["cur"] = "exit-convert"
-    xnodes = gather(exit_items)
+    xnodes = _apply_xhttp_policy(gather(exit_items), target)
     STAGE["cur"] = "merge"
     return (_run_textchain(target, enodes, xnodes),
             "text/plain; charset=utf-8")
@@ -2321,9 +2417,10 @@ def _plain_text_local(target, items):
                  if c == "node" or os.path.exists(c)), None)
     if node is None or not os.path.exists(script):
         return None
+    plain = _apply_xhttp_policy(gather(items), target)
     r = subprocess.run(
         [node, script],
-        input=json.dumps({"target": target, "plain": gather(items)}),
+        input=json.dumps({"target": target, "plain": plain}),
         capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         raise ValueError(r.stderr.strip() or "text render failed")
@@ -2811,7 +2908,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.10 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.11 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3041,7 +3138,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.10";
+  var CURVER="1.3.11";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}

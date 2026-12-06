@@ -65,6 +65,36 @@ function txtName(name) {
 }
 
 
+// Inverse of the applyTransport extra mapping, for share links:
+// rebuilds the "extra" JSON (xmux reuse settings + the padding
+// feature fields) from the node's xhttp-opts.
+function xmuxExtraOf(node) {
+  const xh = node["xhttp-opts"] || {};
+  const out = {};
+  const rs = xh["reuse-settings"];
+  if (rs) {
+    const XMUX_MAP = [
+      ["max-connections", "maxConnections"],
+      ["max-concurrency", "maxConcurrency"],
+      ["c-max-reuse-times", "cMaxReuseTimes"],
+      ["h-max-request-times", "hMaxRequestTimes"],
+      ["h-max-reusable-secs", "hMaxReusableSecs"],
+      ["h-keep-alive-period", "hKeepAlivePeriod"],
+    ];
+    const xm = {};
+    for (const [src, dst] of XMUX_MAP) {
+      if (rs[src] !== undefined) xm[dst] = rs[src];
+    }
+    if (Object.keys(xm).length) out.xmux = xm;
+  }
+  if (xh["x-padding-obfs-mode"]) out.xPaddingObfsMode = true;
+  if (xh["x-padding-key"]) out.xPaddingKey = xh["x-padding-key"];
+  if (xh["x-padding-header"]) out.xPaddingHeader = xh["x-padding-header"];
+  if (xh["x-padding-placement"]) out.xPaddingPlacement = xh["x-padding-placement"];
+  if (xh["x-padding-method"]) out.xPaddingMethod = xh["x-padding-method"];
+  return Object.keys(out).length ? JSON.stringify(out) : "";
+}
+
 function nodeToShareLink(node) {
   const t = nodeType(node);
   const host = urlHost(hostOf(node));
@@ -106,6 +136,7 @@ function nodeToShareLink(node) {
   }
   if (t === "vless") {
     const ro = realityOf(node);
+    const xh = net === "xhttp" ? (node["xhttp-opts"] || {}) : {};
     return `vless://${node.uuid || ""}@${host}:${port}` + q([
       ["encryption", "none"],
       ["security", ro ? "reality" : node.tls ? "tls" : "none"],
@@ -113,16 +144,25 @@ function nodeToShareLink(node) {
       ["pbk", ro ? ro["public-key"] || "" : ""],
       ["sid", ro ? ro["short-id"] || "" : ""],
       ["flow", node.flow || ""], ["type", net],
-      ["host", wsHostOf(node)], ["path", wsPathOf(node)],
+      ["host", net === "xhttp" ? (xh.host || "") : wsHostOf(node)],
+      ["path", net === "xhttp" ? (xh.path || "") : wsPathOf(node)],
+      ["mode", net === "xhttp" ? (xh.mode || "") : ""],
+      ["extra", net === "xhttp" ? xmuxExtraOf(node) : ""],
+      ["alpn", net === "xhttp" && Array.isArray(node.alpn) ? node.alpn.join(",") : ""],
       ["serviceName", net === "grpc" ? grpcNameOf(node) : ""],
       ["allowInsecure", scv ? "1" : ""],
     ]) + frag;
   }
   if (t === "trojan") {
+    const xh = net === "xhttp" ? (node["xhttp-opts"] || {}) : {};
     return `trojan://${encodeURIComponent(node.password || "")}` +
       `@${host}:${port}` + q([
-        ["sni", sni], ["type", net], ["host", wsHostOf(node)],
-        ["path", wsPathOf(node)],
+        ["sni", sni], ["type", net],
+        ["host", net === "xhttp" ? (xh.host || "") : wsHostOf(node)],
+        ["path", net === "xhttp" ? (xh.path || "") : wsPathOf(node)],
+        ["mode", net === "xhttp" ? (xh.mode || "") : ""],
+        ["extra", net === "xhttp" ? xmuxExtraOf(node) : ""],
+        ["alpn", net === "xhttp" && Array.isArray(node.alpn) ? node.alpn.join(",") : ""],
         ["serviceName", net === "grpc" ? grpcNameOf(node) : ""],
         ["allowInsecure", scv ? "1" : ""],
       ]) + frag;
