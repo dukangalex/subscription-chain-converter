@@ -433,29 +433,33 @@ def _classify_text(text, depth=0):
 def _fetch(url, ua):
     req = urllib.request.Request(url, headers={"User-Agent": ua})
     with urllib.request.urlopen(req, timeout=20) as r:
-        return r.read().decode("utf-8", "replace")
+        return (r.read().decode("utf-8", "replace"),
+                r.headers.get("subscription-userinfo"))
 
 
-def _fetch_nodes(url):
-    return _nodes_from_url(url, 0)
+def _fetch_nodes(url, sink=None):
+    return _nodes_from_url(url, 0, sink)
 
 
-def _nodes_from_url(url, depth):
+def _nodes_from_url(url, depth, sink=None):
     # Aggregators serve different renditions per UA: a Mihomo client UA
     # gets the full Clash YAML (incl. ECH options); a browser UA gets a
     # reduced format. Try the client UA first, browser UA as fallback.
     for ua in ("clash-verge/2.2.3", "clash-verge/2.2.3",
                "sing-box/1.15.0", BROWSER_UA):
         try:
-            found = _classify_text(_fetch(url, ua), depth)
+            text, ui = _fetch(url, ua)
+            found = _classify_text(text, depth)
             if found:
+                # The rendition actually used donates its counters.
+                _ui_accumulate(sink, ui)
                 return found
         except Exception:
             continue
     return []
 
 
-def gather(items):
+def gather(items, sink=None):
     nodes, seen = [], {}
     for item in items.split("|"):
         item = item.strip()
@@ -467,7 +471,7 @@ def gather(items):
             found = _classify_text(item)
         elif item.startswith(("http://", "https://")):
             pn = parse_uri(item)
-            found = [pn] if pn else _fetch_nodes(item)
+            found = [pn] if pn else _fetch_nodes(item, sink)
         else:
             n = parse_uri(item)
             if n:
@@ -1014,13 +1018,13 @@ def _prepare_plain_nodes(nodes):
     return kept, rename_map
 
 
-def build_config(target, items, origin=None):
-    body, ctype = _build_config_impl(target, items)
+def build_config(target, items, origin=None, sink=None):
+    body, ctype = _build_config_impl(target, items, sink)
     return _materialize(body, origin), ctype
 
 
-def _build_config_impl(target, items):
-    nodes = gather(items)
+def _build_config_impl(target, items, sink=None):
+    nodes = gather(items, sink)
     if not nodes:
         raise ValueError("没有可用节点")
     plain_nodes, rename_map = _prepare_plain_nodes(nodes)
@@ -1185,9 +1189,9 @@ def _build_config_impl(target, items):
 STAGE = {"cur": "-"}
 
 
-def sub_convert(target, items):
+def sub_convert(target, items, sink=None):
     """Kept name/signature from the subconverter era; conversion is local."""
-    return build_config(target, items)[0]
+    return build_config(target, items, sink=sink)[0]
 
 
 # ------------------------------------------------------------------- merge
@@ -1990,16 +1994,18 @@ def _finish_chain_singbox(body):
         print("chain mark pass (singbox) failed:", e, flush=True)
     return body
 
-def merge_singbox(entry_items, exit_items, origin=None):
-    body, ctype = _merge_singbox_impl(entry_items, exit_items, origin)
+def merge_singbox(entry_items, exit_items, origin=None, sink=None):
+    body, ctype = _merge_singbox_impl(entry_items, exit_items, origin,
+                                      sink)
     return _materialize(body, origin), ctype
 
 
-def _merge_singbox_impl(entry_items, exit_items, origin=None):
+def _merge_singbox_impl(entry_items, exit_items, origin=None,
+                        sink=None):
     STAGE["cur"] = "entry-convert"
-    ecfg = json.loads(sub_convert("singbox", entry_items))
+    ecfg = json.loads(sub_convert("singbox", entry_items, sink))
     STAGE["cur"] = "exit-convert"
-    xcfg = json.loads(sub_convert("singbox", exit_items))
+    xcfg = json.loads(sub_convert("singbox", exit_items, sink))
     STAGE["cur"] = "merge"
     enodes, xnodes = _nodes(ecfg), _nodes(xcfg)
     if not enodes or not xnodes:
@@ -2384,7 +2390,7 @@ def _run_textchain(target, entry_pool, exit_pool):
     return r.stdout
 
 
-def merge_text_chain(target, entry_items, exit_items):
+def merge_text_chain(target, entry_items, exit_items, sink=None):
     """Chain build for the text formats, mirroring the CF edition's
     mergeTextChain: pools come from this edition's own gather; the
     rendering itself is the shared textchain.js. V2Ray share links
@@ -2397,15 +2403,15 @@ def merge_text_chain(target, entry_items, exit_items):
         return (_run_textchain(target, [], xnodes),
                 "text/plain; charset=utf-8")
     STAGE["cur"] = "entry-convert"
-    enodes = _apply_xhttp_policy(gather(entry_items), target)
+    enodes = _apply_xhttp_policy(gather(entry_items, sink), target)
     STAGE["cur"] = "exit-convert"
-    xnodes = _apply_xhttp_policy(gather(exit_items), target)
+    xnodes = _apply_xhttp_policy(gather(exit_items, sink), target)
     STAGE["cur"] = "merge"
     return (_run_textchain(target, enodes, xnodes),
             "text/plain; charset=utf-8")
 
 
-def _plain_text_local(target, items):
+def _plain_text_local(target, items, sink=None):
     """Local plain-text rendering for link-only inputs that carry
     HTTP(S) proxy endpoints. The delegated backend reads a bare
     https://host:port item as a subscription URL and fails on it,
@@ -2437,7 +2443,7 @@ def _plain_text_local(target, items):
                  if c == "node" or os.path.exists(c)), None)
     if node is None or not os.path.exists(script):
         return None
-    plain = _apply_xhttp_policy(gather(items), target)
+    plain = _apply_xhttp_policy(gather(items, sink), target)
     r = subprocess.run(
         [node, script],
         input=json.dumps({"target": target, "plain": plain}),
@@ -2447,17 +2453,19 @@ def _plain_text_local(target, items):
     return (r.stdout, "text/plain; charset=utf-8")
 
 
-def merge_clash(entry_items, exit_items, origin=None):
-    body, ctype = _merge_clash_impl(entry_items, exit_items, origin)
+def merge_clash(entry_items, exit_items, origin=None, sink=None):
+    body, ctype = _merge_clash_impl(entry_items, exit_items, origin,
+                                    sink)
     return _materialize(body, origin), ctype
 
 
-def _merge_clash_impl(entry_items, exit_items, origin=None):
+def _merge_clash_impl(entry_items, exit_items, origin=None,
+                      sink=None):
     import yaml
     STAGE["cur"] = "entry-convert"
-    ey = yaml.safe_load(sub_convert("clash", entry_items))
+    ey = yaml.safe_load(sub_convert("clash", entry_items, sink))
     STAGE["cur"] = "exit-convert"
-    xy = yaml.safe_load(sub_convert("clash", exit_items))
+    xy = yaml.safe_load(sub_convert("clash", exit_items, sink))
     STAGE["cur"] = "merge"
     if not isinstance(ey, dict) or not isinstance(xy, dict):
         raise ValueError("转换失败")
@@ -2648,6 +2656,61 @@ def _userinfo_header(total_bytes):
     if not total_bytes:
         return None
     return f"upload=0; download=0; total={int(total_bytes)}"
+
+
+# Usage relay (mirror of the CF edition): source subscriptions
+# answer with a subscription-userinfo header of their own; the
+# counters of every source fetched during one conversion accumulate
+# into a sink and are re-served on the converted subscription, so
+# clients show the real used amount instead of a permanent zero. A
+# manually stored traffic total overrides the relayed total; the
+# expiry is the earliest source expiry.
+def _parse_userinfo(h):
+    if not h:
+        return None
+    out = {"upload": 0, "download": 0, "total": 0, "expire": 0}
+    any_ = False
+    for part in str(h).split(";"):
+        m = re.match(
+            r"\s*(upload|download|total|expire)\s*=\s*(\d+)\s*$",
+            part)
+        if m:
+            out[m.group(1)] = int(m.group(2))
+            any_ = True
+    return out if any_ else None
+
+
+def _new_ui_sink():
+    return {"upload": 0, "download": 0, "total": 0, "expire": 0,
+            "seen": False}
+
+
+def _ui_accumulate(sink, h):
+    if sink is None:
+        return
+    ui = _parse_userinfo(h)
+    if not ui:
+        return
+    sink["upload"] += ui["upload"]
+    sink["download"] += ui["download"]
+    sink["total"] += ui["total"]
+    if ui["expire"] and (not sink["expire"]
+                         or ui["expire"] < sink["expire"]):
+        sink["expire"] = ui["expire"]
+    sink["seen"] = True
+
+
+def _userinfo_from_sink(sink, manual_total):
+    seen = bool(sink and sink.get("seen"))
+    total = manual_total or (sink["total"] if seen else 0)
+    if not total and not seen:
+        return None
+    h = (f"upload={sink['upload'] if seen else 0}; "
+         f"download={sink['download'] if seen else 0}; "
+         f"total={int(total)}")
+    if seen and sink.get("expire"):
+        h += f"; expire={sink['expire']}"
+    return h
 
 
 
@@ -2928,7 +2991,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.13 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.14 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3158,7 +3221,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.13";
+  var CURVER="1.3.14";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
@@ -3321,16 +3384,17 @@ class H(BaseHTTPRequestHandler):
                         or rec.get("target") or "")
             if rec.get("kind") == "chain":
                 STAGE["cur"] = "start"
+                sink = _new_ui_sink()
                 try:
                     if want == "singbox":
                         body, ctype = merge_singbox(
-                            rec["entry"], rec["exit"], origin)
+                            rec["entry"], rec["exit"], origin, sink)
                     elif want == "clash":
                         body, ctype = merge_clash(
-                            rec["entry"], rec["exit"], origin)
+                            rec["entry"], rec["exit"], origin, sink)
                     else:
                         body, ctype = merge_text_chain(
-                            want, rec["entry"], rec["exit"])
+                            want, rec["entry"], rec["exit"], sink)
                 except Exception as e:
                     import sys
                     print(f"chain error via short link "
@@ -3339,24 +3403,27 @@ class H(BaseHTTPRequestHandler):
                     return self._send(
                         502, f"chain generate failed at {STAGE['cur']}: {e}")
                 return self._send(200, body, ctype,
-                                  name=rec.get("name"), userinfo=_userinfo_header(rec.get("traffic")))
+                                  name=rec.get("name"), userinfo=_userinfo_from_sink(sink, rec.get("traffic")))
             target = want
             items = rec.get("url") or ""
             if target in ("singbox", "clash") and items:
+                sink = _new_ui_sink()
                 try:
-                    body, ctype = build_config(target, items, origin)
+                    body, ctype = build_config(target, items, origin,
+                                               sink)
                 except Exception as e:
                     return self._send(502, f"convert failed: {e}")
                 return self._send(200, body, ctype,
-                                  name=rec.get("name"), userinfo=_userinfo_header(rec.get("traffic")))
+                                  name=rec.get("name"), userinfo=_userinfo_from_sink(sink, rec.get("traffic")))
             if items:
+                sink = _new_ui_sink()
                 try:
-                    local = _plain_text_local(target, items)
+                    local = _plain_text_local(target, items, sink)
                 except Exception as e:
                     return self._send(502, f"convert failed: {e}")
                 if local:
                     return self._send(200, local[0], local[1],
-                                      name=rec.get("name"), userinfo=_userinfo_header(rec.get("traffic")))
+                                      name=rec.get("name"), userinfo=_userinfo_from_sink(sink, rec.get("traffic")))
             try:
                 q = urllib.parse.urlencode({"target": target, "url": items})
                 req = urllib.request.Request(
@@ -3386,20 +3453,22 @@ class H(BaseHTTPRequestHandler):
             items = (qs.get("url") or [""])[0]
             sub_name = _clean_sub_name((qs.get("name") or [""])[0])
             sub_traffic = _clean_traffic((qs.get("traffic") or [""])[0])
+            sink = _new_ui_sink()
             if target in ("singbox", "clash") and items:
                 try:
-                    body, ctype = build_config(target, items, origin)
+                    body, ctype = build_config(target, items, origin,
+                                               sink)
                 except Exception as e:
                     return self._send(502, f"convert failed: {e}")
-                return self._send(200, body, ctype, name=sub_name, userinfo=_userinfo_header(sub_traffic))
+                return self._send(200, body, ctype, name=sub_name, userinfo=_userinfo_from_sink(sink, sub_traffic))
             if items:
                 try:
-                    local = _plain_text_local(target, items)
+                    local = _plain_text_local(target, items, sink)
                 except Exception as e:
                     return self._send(502, f"convert failed: {e}")
                 if local:
                     return self._send(200, local[0], local[1],
-                                      name=sub_name, userinfo=_userinfo_header(sub_traffic))
+                                      name=sub_name, userinfo=_userinfo_from_sink(sink, sub_traffic))
             try:
                 req = urllib.request.Request(
                     CONVERTER_BASE + self.path,
@@ -3421,14 +3490,15 @@ class H(BaseHTTPRequestHandler):
             sub_traffic = _clean_traffic((qs.get("traffic") or [""])[0])
             if target not in ("singbox", "clash") or not items:
                 return self._send(400, "bad request")
+            sink = _new_ui_sink()
             try:
-                body, ctype = build_config(target, items, origin)
+                body, ctype = build_config(target, items, origin, sink)
             except Exception as e:
                 import sys
                 print(f"conv error target={target} err={e!r}",
                       file=sys.stderr, flush=True)
                 return self._send(502, f"convert failed: {e}")
-            return self._send(200, body, ctype, name=sub_name, userinfo=_userinfo_header(sub_traffic))
+            return self._send(200, body, ctype, name=sub_name, userinfo=_userinfo_from_sink(sink, sub_traffic))
         if u.path == "/chain":
             qs = urllib.parse.parse_qs(u.query)
             target = (qs.get("target") or [""])[0]
@@ -3439,19 +3509,23 @@ class H(BaseHTTPRequestHandler):
             if target not in _CHAIN_TARGETS or not entry or not exit_:
                 return self._send(400, "bad request")
             STAGE["cur"] = "start"
+            sink = _new_ui_sink()
             try:
                 if target == "singbox":
-                    body, ctype = merge_singbox(entry, exit_, origin)
+                    body, ctype = merge_singbox(entry, exit_, origin,
+                                                sink)
                 elif target == "clash":
-                    body, ctype = merge_clash(entry, exit_, origin)
+                    body, ctype = merge_clash(entry, exit_, origin,
+                                              sink)
                 else:
-                    body, ctype = merge_text_chain(target, entry, exit_)
+                    body, ctype = merge_text_chain(target, entry, exit_,
+                                                   sink)
             except Exception as e:
                 import sys
                 print(f"chain error target={target} stage={STAGE['cur']} err={e!r}",
                       file=sys.stderr, flush=True)
                 return self._send(502, f"chain generate failed at {STAGE['cur']}: {e}")
-            return self._send(200, body, ctype, name=sub_name, userinfo=_userinfo_header(sub_traffic))
+            return self._send(200, body, ctype, name=sub_name, userinfo=_userinfo_from_sink(sink, sub_traffic))
         return self._send(404, "not found")
 
 
