@@ -1092,6 +1092,17 @@ def _build_config_impl(target, items):
                 if (g.get("default")
                         and g["default"] not in g["outbounds"]):
                     g["default"] = g["outbounds"][0]
+        for o in out:
+            if (o.get("tag") == "默认代理"
+                    and isinstance(o.get("outbounds"), list)
+                    and "自动选择" in o["outbounds"]):
+                # Plain (non-chain) default of 默认代理 is the
+                # auto-pick group (2026-12-06 spec supplement);
+                # chain builds put the chain landing group first
+                # instead (see _mark_chain_groups_singbox).
+                o["outbounds"] = ["自动选择"] + [
+                    m for m in o["outbounds"] if m != "自动选择"]
+                o["default"] = "自动选择"
         cfg["outbounds"] = out
         return (json.dumps(cfg, ensure_ascii=False, indent=2),
                 "application/json; charset=utf-8")
@@ -1157,6 +1168,15 @@ def _build_config_impl(target, items):
                 g["proxies"] = g["proxies"] + [
                     t for t in plan["select_names"]
                     if t not in g["proxies"]]
+    for g in groups:
+        if (g.get("name") == "默认代理"
+                and isinstance(g.get("proxies"), list)
+                and "自动选择" in g["proxies"]):
+            # Plain (non-chain) default of 默认代理 is the auto-pick
+            # group (2026-12-06 spec supplement); chain builds put
+            # the chain landing group first instead.
+            g["proxies"] = ["自动选择"] + [
+                m for m in g["proxies"] if m != "自动选择"]
     cfg["proxy-groups"] = groups
     return (yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False),
             "text/yaml; charset=utf-8")
@@ -2908,7 +2928,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.12 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.13 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3138,7 +3158,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.12";
+  var CURVER="1.3.13";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
