@@ -1225,13 +1225,13 @@ CLASH_DNS = {
     "respect-rules": True,
     "default-nameserver": ["223.5.5.5", "119.29.29.29"],
     "proxy-server-nameserver": ["223.5.5.5", "119.29.29.29"],
-    "nameserver": ["https://cloudflare-dns.com/dns-query#🔰 节点选择",
-                   "https://dns.google/dns-query#🔰 节点选择"],
+    "nameserver": ["https://cloudflare-dns.com/dns-query#默认代理",
+                   "https://dns.google/dns-query#默认代理"],
     "nameserver-policy": {
         "geosite:cn": ["https://dns.alidns.com/dns-query",
                        "https://doh.pub/dns-query"],
-        "geosite:geolocation-!cn": ["https://cloudflare-dns.com/dns-query#🔰 节点选择",
-                                    "https://dns.google/dns-query#🔰 节点选择"],
+        "geosite:geolocation-!cn": ["https://cloudflare-dns.com/dns-query#默认代理",
+                                    "https://dns.google/dns-query#默认代理"],
     },
 }
 
@@ -1253,7 +1253,13 @@ def _clashbase_load():
 
     def sub(v):
         if isinstance(v, str):
-            return v.replace("默认代理", "🔰 节点选择")
+            # The script-era main selector name (🔰 节点选择) is
+            # rewritten to this converter's main selector (默认代理);
+            # the direction matters — the reverse substitution used
+            # to rewrite the base file's live 默认代理 references
+            # (DNS #默认代理, rule-provider proxy) into a group name
+            # that exists in no output of this converter (T573 V3).
+            return v.replace("🔰 节点选择", "默认代理")
         if isinstance(v, list):
             return [sub(x) for x in v]
         if isinstance(v, dict):
@@ -2059,15 +2065,20 @@ def _merge_singbox_impl(entry_items, exit_items, origin=None,
     out.append({"type": "urltest", "tag": EXIT_AUTO,
                 "outbounds": [xmap[o["tag"]] for o in xnodes], **urltest})
     xcfg["outbounds"] = out
-    # Leak prevention: overseas DNS is dialed through the chain selector,
-    # never straight out; CN DNS keeps its DIRECT detour from the skeleton.
+    # Leak prevention: overseas DNS is dialed through the main
+    # selector, never straight out; CN DNS keeps its DIRECT detour
+    # from the skeleton. (The detour target is the selector that
+    # actually exists in this output — an earlier revision named a
+    # group this path never emits, T573 V4.)
     for srv in (xcfg.get("dns") or {}).get("servers") or []:
         if srv.get("tag") == "dns_proxy":
-            srv["detour"] = "🔰 节点选择"
+            srv["detour"] = "默认代理"
     # Leak prevention + direct-routing pack (inserted right after the
     # leading sniff/hijack action rules):
     #  - WebRTC: STUN/TURN ports and stun domains are rejected outright.
-    #  - LAN IPs/domains, public-DNS IPs/domains and CN domains go DIRECT.
+    #  - LAN IPs/domains and CN domains go to the direct group, like
+    #    on the main paths. Public-DNS endpoints are NOT direct-routed
+    #    (T573 V3/V4): foreign resolvers ride the proxy.
     #  - Ad/tracker rule-set is rejected at the route level too (DNS
     #    already answers those domains with NOERROR).
     route = xcfg.get("route") or {}
@@ -2077,7 +2088,10 @@ def _merge_singbox_impl(entry_items, exit_items, origin=None,
                       "format": "binary",
                       "url": "__PUBLIC_ORIGIN__/rules/singbox/geosite-cn.srs",
                       "http_client": "http-direct"})
-    direct = "🎯 全球直连"
+    # The direct selector this output actually carries (the overlay
+    # vocabulary's 🎯 全球直连 tag is never emitted on this path —
+    # rules pointing at it dangled, T573 V4).
+    direct = "直连"
     extra = [
         {"domain_keyword": ["stun"], "outbound": "REJECT"},
         {"network": ["udp"], "port": [3478, 19302, 5349],
@@ -2086,8 +2100,6 @@ def _merge_singbox_impl(entry_items, exit_items, origin=None,
         {"domain_suffix": ["lan", "local", "internal", "home.arpa"],
          "outbound": direct},
         {"port": [53], "outbound": "REJECT"},
-        {"domain_suffix": PUBDNS_DOMAINS, "outbound": direct},
-        {"ip_cidr": PUBDNS_IPS, "outbound": direct},
         {"rule_set": ["geosite-cn"], "outbound": direct},
     ]
     tags = {rs.get("tag") for rs in rsets}
@@ -2198,6 +2210,7 @@ def _clashbase_chain(eprox, xprox):
     groups = out.setdefault("proxy-groups", [])
     groups.append({"name": ENTRY_AUTO, "type": "url-test",
                     "url": TEST_URL, "interval": 20, "tolerance": 50, "lazy": False, "timeout": 5000, "max-failed-times": 3,
+                    "empty-fallback": "REJECT",
                     "proxies": entry_names})
     # BACKEND-ADAPTED (2026-10-25): the base DNS baseline bootstraps
     # node-hostname resolution over DoT (tls://223.5.5.5, TCP 853).
@@ -2273,7 +2286,9 @@ def _clashbase_chain(eprox, xprox):
                        "tolerance": 100,
                        "lazy": False,
                        "timeout": 5000,
-                       "max-failed-times": 3, "proxies": list(exit_names)})
+                       "max-failed-times": 3,
+                       "empty-fallback": "REJECT",
+                       "proxies": list(exit_names)})
     _entry_group = _by_name.get(ENTRY_AUTO)
     if _entry_group is not None and _entry_group in _groups:
         _groups.remove(_entry_group)
@@ -2522,15 +2537,25 @@ def _merge_clash_impl(entry_items, exit_items, origin=None,
                "tolerance": 100,
                "lazy": False,
                "timeout": 5000,
-               "max-failed-times": 3}
+               "max-failed-times": 3,
+               "empty-fallback": "REJECT"}
     groups.append({"name": ENTRY_AUTO,
                    "proxies": [emap[p["name"]] for p in eprox],
                    **{**urltest, "interval": 60}})
     groups.append({"name": EXIT_AUTO,
                    "proxies": [xmap[p["name"]] for p in xprox], **urltest})
+    # Fail closed on every group this path ships: a group whose
+    # members empty at runtime must never fall back to the core's
+    # COMPATIBLE (=DIRECT) default (T573 V3).
+    for g in groups:
+        if isinstance(g, dict):
+            g.setdefault("empty-fallback", "REJECT")
     # Leak prevention + direct-routing pack, prepended (first match wins):
-    # WebRTC STUN rejected; LAN, public-DNS and CN endpoints go DIRECT
-    # (CN rules also exist in the skeleton; these take priority).
+    # WebRTC STUN rejected; LAN/private endpoints go DIRECT (the
+    # skeleton's CN rules also apply; these take priority). Public-DNS
+    # endpoints are NOT direct-routed here: foreign resolvers ride
+    # the proxy like on the main paths (T573 V3 — the prepended
+    # PUBDNS direct pack contradicted the skeleton baseline).
     pack = []
     if CLASHBASE:
         pack += CLASHBASE["block_webrtc"] + CLASHBASE["block_quic"]
@@ -2550,9 +2575,23 @@ def _merge_clash_impl(entry_items, exit_items, origin=None,
         "DOMAIN-SUFFIX,home.arpa,DIRECT",
     ]
     pack.append("DST-PORT,53,REJECT")
-    pack += [f"DOMAIN-SUFFIX,{d},DIRECT" for d in PUBDNS_DOMAINS]
-    pack += [f"IP-CIDR,{c},DIRECT,no-resolve" for c in PUBDNS_IPS]
     xy["rules"] = pack + list(xy.get("rules") or [])
+    # The pool replacement below must not orphan group members: the
+    # skeleton's built-in specials (the 🇨🇳 直连 direct nodes behind
+    # the 直连 group) live in xy's own proxy list, not in the chain
+    # pools. Carry over every original proxy a surviving group still
+    # references, so no member dangles (T573 V3).
+    _known = {p.get("name") for p in newprox}
+    _referenced = set()
+    for g in groups:
+        if isinstance(g, dict):
+            _referenced.update(
+                m for m in (g.get("proxies") or []) if isinstance(m, str))
+    for p in xy.get("proxies") or []:
+        if (isinstance(p, dict) and p.get("name") in _referenced
+                and p.get("name") not in _known):
+            newprox.append(p)
+            _known.add(p.get("name"))
     xy["proxies"] = newprox
     xy["proxy-groups"] = groups
     # The skeleton ships no DNS section; add a leak-proof one (fake-ip,
