@@ -176,9 +176,13 @@ The steps are isomorphic for both targets:
    - Overseas domain resolution goes through the chain (nameserver tagged
      with the main selector); domestic domains use domestic DoH; fake-ip
      mode is on with a filter list (STUN-like traffic follows rule sets).
-   - sing-box side DNS servers: fakeip, dns-cn (UDP direct to domestic
-     resolvers), dns-remote (via the main selector); the ECH-dedicated
-     server is in §5.2.
+   - DNS is dual-stack (IPv4+IPv6): domestic resolvers carry v4+v6 DoH
+     endpoints tagged `#DIRECT`, overseas resolvers v4+v6 endpoints
+     tagged with the main selector, and there is no fallback.
+   - sing-box side DNS servers: fakeip (with `inet6_range`), dns-cn /
+     dns-cn6 (UDP direct to domestic resolvers), dns-remote /
+     dns-remote6 (via the main selector), strategy `prefer_ipv4`; the
+     ECH-dedicated server (IPv4 bootstrap) is in §5.2.
 6. **Anti-leak package (both targets):**
    - WebRTC: STUN/TURN domain keywords and ports (3478/19302/5349)
      rejected.
@@ -672,8 +676,12 @@ skeleton and its rule organization — is original to this project.
      链式连接建立被拖死。
    - 海外域名解析经链路（nameserver 标注主选择器），国内域名走国内
      DoH；fake-ip 模式开启并配过滤名单（STUN 类走规则集）。
-   - sing-box 侧 DNS 服务器：fakeip、dns-cn（UDP 直连国内解析）、
-     dns-remote（经主选择器）；ECH 专用服务器见第 5.2 节。
+   - DNS 双栈（IPv4+IPv6）：国内解析带 v4+v6 DoH 端点并标
+     `#DIRECT`，海外解析带 v4+v6 端点并标主选择器，无 fallback。
+   - sing-box 侧 DNS 服务器：fakeip（带 `inet6_range`）、dns-cn /
+     dns-cn6（UDP 直连国内解析）、dns-remote / dns-remote6
+     （经主选择器），策略 `prefer_ipv4`；ECH 专用服务器
+     （IPv4 引导）见第 5.2 节。
 6. **防泄漏包**（两目标都要）：
    - WebRTC：STUN/TURN 域名关键字与端口（3478/19302/5349）拒绝。
    - 局域网地址、`.lan/.local/.home.arpa` 直连；公共 DNS 的域名与 IP

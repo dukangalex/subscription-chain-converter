@@ -26,6 +26,12 @@ backup path and asserts, per generated config:
   - sing-box: the config parses, every referenced outbound exists,
     and direct-bound rules stay in the same sanctioned classes.
 
+Part 3: DNS dual-stack (IPv4+IPv6) on the same generated outputs —
+clash domestic resolvers carry IPv6 endpoints tagged #DIRECT and
+overseas resolvers IPv6 endpoints tagged with the main selector;
+sing-box runs prefer_ipv4 with a fake-ip inet6 range and dedicated
+dns-cn6 / dns-remote6 servers (CN AAAA rule ahead of the CN rule).
+
 Usage:  python3 check_skeleton_ef.py [--skeleton-only] [skeleton.json]
 Exit:   0 when every check passes, 1 otherwise.
 """
@@ -179,6 +185,39 @@ def _audit_clash(ls, sk, label, body, failures):
             for x in v.values():
                 walk(x)
     walk(cfg.get("dns") or {})
+    # Part 3: DNS dual-stack posture on generated clash output.
+    dns = cfg.get("dns") or {}
+    domestic = ["https://223.5.5.5/dns-query#DIRECT",
+                "https://1.12.12.12/dns-query#DIRECT",
+                "https://[2400:3200::1]/dns-query#DIRECT",
+                "https://[2402:4e00::]/dns-query#DIRECT"]
+    proxy_srv = ["https://223.5.5.5/dns-query#DIRECT",
+                 "https://doh.pub/dns-query#DIRECT",
+                 "https://[2400:3200::1]/dns-query#DIRECT",
+                 "https://[2402:4e00::]/dns-query#DIRECT"]
+    foreign = ["https://cloudflare-dns.com/dns-query#默认代理",
+               "https://dns.google/dns-query#默认代理",
+               "https://[2606:4700:4700::1111]/dns-query#默认代理",
+               "https://[2001:4860:4860::8888]/dns-query#默认代理"]
+    if dns.get("ipv6") is not True or not dns.get("fake-ip-range6"):
+        failures.append(f"{label}: clash dns not dual-stack "
+                        f"(ipv6/fake-ip-range6): {dns.get('ipv6')}")
+    for key, want in (("default-nameserver", domestic),
+                      ("proxy-server-nameserver", proxy_srv),
+                      ("nameserver", foreign),
+                      ("direct-nameserver", domestic)):
+        if dns.get(key) != want:
+            failures.append(f"{label}: clash dns {key} != dual-stack "
+                            f"spec: {dns.get(key)}")
+    policy = dns.get("nameserver-policy") or {}
+    cn_policy = policy.get("rule-set:cn") or policy.get("geosite:cn")
+    if cn_policy != domestic:
+        failures.append(f"{label}: clash dns CN policy != domestic "
+                        f"dual-stack spec: {cn_policy}")
+    if "fallback" in dns or dns.get("respect-rules") is not False:
+        failures.append(f"{label}: clash dns fallback/respect-rules "
+                        f"posture broken")
+
     for pname, pv in (cfg.get("rule-providers") or {}).items():
         px = (pv or {}).get("proxy")
         if px and px not in gnames and px not in BUILTINS:
@@ -234,6 +273,45 @@ def _audit_singbox(sksb, label, body, failures):
         if dt and dt not in tags and dt != "direct":
             failures.append(f"{label}: dns server detour does not "
                             f"exist: {s.get('tag')}->{dt}")
+    # Part 3: DNS dual-stack posture on generated sing-box output.
+    dns = cfg.get("dns") or {}
+    servers = {x.get("tag"): x for x in dns.get("servers") or []
+               if isinstance(x, dict)}
+    if dns.get("strategy") != "prefer_ipv4":
+        failures.append(f"{label}: sing-box dns strategy != "
+                        f"prefer_ipv4: {dns.get('strategy')}")
+    fake = servers.get("dns-fakeip") or {}
+    if fake.get("inet6_range") != "fc00::/18" or \
+            fake.get("inet4_range") != "198.18.0.0/15":
+        failures.append(f"{label}: sing-box fakeip ranges not "
+                        f"dual-stack: {fake}")
+    cn6 = servers.get("dns-cn6") or {}
+    if (cn6.get("type"), cn6.get("server"), cn6.get("detour")) != \
+            ("udp", "2400:3200::1", "direct"):
+        failures.append(f"{label}: dns-cn6 wrong: {cn6}")
+    rm6 = servers.get("dns-remote6") or {}
+    if (rm6.get("type"), rm6.get("server"), rm6.get("detour")) != \
+            ("tcp", "2606:4700:4700::1111", "默认代理"):
+        failures.append(f"{label}: dns-remote6 wrong: {rm6}")
+    drules = dns.get("rules") or []
+    idx_cn6 = next((i for i, r in enumerate(drules)
+                    if r.get("server") == "dns-cn6"
+                    and r.get("query_type") == ["AAAA"]), -1)
+    idx_cn = next((i for i, r in enumerate(drules)
+                   if r.get("server") == "dns-cn"
+                   and r.get("rule_set") == ["geosite-cn",
+                                             "geosite-geolocation-cn"]),
+                  -1)
+    if idx_cn6 < 0 or idx_cn <= idx_cn6:
+        failures.append(f"{label}: CN AAAA dns rule missing/out of "
+                        f"order (cn6={idx_cn6} cn={idx_cn})")
+    if dns.get("final") != "dns-remote":
+        failures.append(f"{label}: sing-box dns final != dns-remote")
+    if not any(r.get("action") == "reject"
+               and r.get("query_type") == ["HTTPS", "SVCB"]
+               for r in drules):
+        failures.append(f"{label}: HTTPS/SVCB dns reject missing")
+
     if len(failures) == _before:
         print(f"OK: {label} generated config passes "
               f"({len(obs)} outbounds, "

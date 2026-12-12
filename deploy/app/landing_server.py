@@ -1212,27 +1212,48 @@ PUBDNS_IPS = [
     "2606:4700:4700::1111/128", "2606:4700:4700::1001/128",
     "2001:4860:4860::8888/128", "2001:4860:4860::8844/128",
     "2620:fe::fe/128", "2620:fe::9/128", "2400:3200::1/128",
-    "2400:3200:baba::1/128",
+    "2400:3200:baba::1/128", "2402:4e00::/128",
 ]
 OLD_AUTO = "♻️ 自动选择"
 TEST_URL = "https://www.gstatic.com/generate_204"
 CLASH_DNS = {
     "enable": True,
-    "ipv6": False,
+    "ipv6": True,
     "enhanced-mode": "fake-ip",
-    "fake-ip-range": "198.18.0.1/16",
+    "fake-ip-range": "198.18.0.1/15",
+    "fake-ip-range6": "2001:2::1/48",
     "fake-ip-filter": ["*.lan", "*.local", "localhost.ptlogin2.qq.com"],
-    "respect-rules": True,
-    "default-nameserver": ["223.5.5.5", "119.29.29.29"],
-    "proxy-server-nameserver": ["223.5.5.5", "119.29.29.29"],
+    "respect-rules": False,
+    "default-nameserver": [
+        "https://223.5.5.5/dns-query#DIRECT",
+        "https://1.12.12.12/dns-query#DIRECT",
+        "https://[2400:3200::1]/dns-query#DIRECT",
+        "https://[2402:4e00::]/dns-query#DIRECT"],
+    "proxy-server-nameserver": [
+        "https://223.5.5.5/dns-query#DIRECT",
+        "https://doh.pub/dns-query#DIRECT",
+        "https://[2400:3200::1]/dns-query#DIRECT",
+        "https://[2402:4e00::]/dns-query#DIRECT"],
     "nameserver": ["https://cloudflare-dns.com/dns-query#默认代理",
-                   "https://dns.google/dns-query#默认代理"],
+                   "https://dns.google/dns-query#默认代理",
+                   "https://[2606:4700:4700::1111]/dns-query#默认代理",
+                   "https://[2001:4860:4860::8888]/dns-query#默认代理"],
     "nameserver-policy": {
-        "geosite:cn": ["https://dns.alidns.com/dns-query",
-                       "https://doh.pub/dns-query"],
-        "geosite:geolocation-!cn": ["https://cloudflare-dns.com/dns-query#默认代理",
-                                    "https://dns.google/dns-query#默认代理"],
+        "geosite:cn": ["https://223.5.5.5/dns-query#DIRECT",
+                       "https://1.12.12.12/dns-query#DIRECT",
+                       "https://[2400:3200::1]/dns-query#DIRECT",
+                       "https://[2402:4e00::]/dns-query#DIRECT"],
+        "geosite:geolocation-!cn": [
+            "https://cloudflare-dns.com/dns-query#默认代理",
+            "https://dns.google/dns-query#默认代理",
+            "https://[2606:4700:4700::1111]/dns-query#默认代理",
+            "https://[2001:4860:4860::8888]/dns-query#默认代理"],
     },
+    "direct-nameserver": [
+        "https://223.5.5.5/dns-query#DIRECT",
+        "https://1.12.12.12/dns-query#DIRECT",
+        "https://[2400:3200::1]/dns-query#DIRECT",
+        "https://[2402:4e00::]/dns-query#DIRECT"],
 }
 
 
@@ -1286,7 +1307,7 @@ SB_OVERLAY = {
     "webrtcProtect": True,
     "disableQuic": True,
     "excludeCnQuic": True,
-    "disableIpv6": True,
+    "disableIpv6": False,
     "dnsProtect": True,
     "strictRoute": True,
 }
@@ -2115,7 +2136,7 @@ def _merge_singbox_impl(entry_items, exit_items, origin=None,
     drules = (xcfg.get("dns") or {}).get("rules")
     if drules is not None and not any(
             r.get("rule_set") == ["geosite-cn"] for r in drules):
-        drules.insert(0, {"rule_set": ["geosite-cn"], "server": "dns_direct"})
+        drules.insert(0, {"rule_set": ["geosite-cn"], "server": "dns-cn"})
     print("chain target=singbox path=fallback", flush=True)
     _mark_chain_groups_singbox(xcfg)
     return json.dumps(_ensure_ech_route(xcfg), ensure_ascii=False,
@@ -3109,7 +3130,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.15 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.16 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3344,7 +3365,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.15";
+  var CURVER="1.3.16";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
