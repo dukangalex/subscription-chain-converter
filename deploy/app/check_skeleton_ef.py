@@ -26,6 +26,17 @@ backup path and asserts, per generated config:
   - sing-box: the config parses, every referenced outbound exists,
     and direct-bound rules stay in the same sanctioned classes.
 
+Part 4: Mihomo v1.19.35 alignment — every emitted top-level / dns /
+tun / sniffer / profile / ntp / experimental / geox-url / cors field
+must exist in the v1.19.35 RawConfig/RawDNS/... structs (allowlist
+below, derived from config/config.go yaml tags), the generated clash
+dns section must be identical to the skeleton's on every path (the
+CF edition ships a byte-identical skeleton, so this is also the
+cross-repo differential), fake-ip-disable-mapping is pinned false,
+and snell userkey / gost-relay ws+ws-opts / vless xhttp
+max-receive-buffer-per-stream survive URI/YAML/JSON input into clash
+output while sing-box (no equivalent) drops those nodes cleanly.
+
 Part 3: DNS dual-stack (IPv4+IPv6) on the same generated outputs —
 clash domestic resolvers carry IPv6 endpoints tagged #DIRECT and
 overseas resolvers IPv6 endpoints tagged with the main selector;
@@ -58,6 +69,90 @@ ENTRY_ITEMS = "|".join([NODES[2], NODES[1]])
 EXIT_ITEMS = "|".join([NODES[0], NODES[4]])
 LAN_SUFFIXES = {"lan", "local", "internal", "home.arpa"}
 BUILTINS = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
+
+# Mihomo v1.19.35 field allowlists (config/config.go yaml tags).
+K11935 = {
+    None: {"port", "socks-port", "redir-port", "tproxy-port",
+           "mixed-port", "ss-config", "vmess-config", "inbound-tfo",
+           "inbound-mptcp", "authentication", "skip-auth-prefixes",
+           "lan-allowed-ips", "lan-disallowed-ips", "allow-lan",
+           "bind-address", "mode", "unified-delay", "log-level",
+           "ipv6", "external-controller",
+           "external-controller-routing-mark",
+           "external-controller-pipe", "external-controller-unix",
+           "external-controller-tls", "external-controller-cors",
+           "external-ui", "external-ui-url", "external-ui-name",
+           "external-doh-server", "secret", "interface-name",
+           "routing-mark", "tunnels", "geo-auto-update",
+           "geo-update-interval", "geodata-mode", "geodata-loader",
+           "geosite-matcher", "tcp-concurrent", "find-process-mode",
+           "global-client-fingerprint", "global-ua", "etag-support",
+           "keep-alive-idle", "keep-alive-interval",
+           "disable-keep-alive", "proxy-providers", "rule-providers",
+           "proxies", "proxy-groups", "rules", "sub-rules",
+           "listeners", "hosts", "dns", "ntp", "tun", "tuic-server",
+           "iptables", "experimental", "profile", "geox-url",
+           "sniffer", "tls", "clash-for-android"},
+    "dns": {"enable", "prefer-h3", "ipv6", "ipv6-timeout", "use-hosts",
+            "use-system-hosts", "respect-rules", "nameserver",
+            "fallback", "fallback-filter", "fallback-lazy-query",
+            "listen", "listen-routing-mark", "enhanced-mode",
+            "fake-ip-range", "fake-ip-range6", "fake-ip-filter",
+            "fake-ip-filter-mode", "fake-ip-disable-mapping",
+            "fake-ip-ttl", "default-nameserver", "cache-algorithm",
+            "cache-max-size", "nameserver-policy",
+            "proxy-server-nameserver",
+            "proxy-server-nameserver-policy", "direct-nameserver",
+            "direct-nameserver-follow-policy"},
+    "tun": {"enable", "device", "stack", "dns-mode", "dns-hijack",
+            "auto-route", "auto-detect-interface", "mtu", "gso",
+            "gso-max-size", "inet6-address", "iproute2-table-index",
+            "iproute2-rule-index", "auto-redirect",
+            "auto-redirect-input-mark", "auto-redirect-output-mark",
+            "auto-redirect-iproute2-fallback-rule-index",
+            "loopback-address", "strict-route", "route-address",
+            "route-address-set", "route-exclude-address",
+            "route-exclude-address-set", "include-interface",
+            "exclude-interface", "include-uid", "include-uid-range",
+            "exclude-uid", "exclude-uid-range", "exclude-src-port",
+            "exclude-src-port-range", "exclude-dst-port",
+            "exclude-dst-port-range", "include-android-user",
+            "include-package", "exclude-package",
+            "include-mac-address", "exclude-mac-address",
+            "endpoint-independent-nat", "udp-timeout", "icmp-timeout",
+            "disable-icmp-forwarding", "congestion-controller",
+            "file-descriptor", "inet4-route-address",
+            "inet6-route-address", "inet4-route-exclude-address",
+            "inet6-route-exclude-address", "recvmsgx", "sendmsgx",
+            "processors-per-channel"},
+    "sniffer": {"enable", "override-destination", "sniffing",
+                "force-domain", "skip-src-address", "skip-dst-address",
+                "skip-domain", "port-whitelist", "force-dns-mapping",
+                "parse-pure-ip", "sniff"},
+    "profile": {"store-selected", "store-fake-ip"},
+    "ntp": {"enable", "server", "port", "interval", "dialer-proxy",
+            "write-to-system"},
+    "experimental": {"fingerprints", "quic-go-disable-gso",
+                     "quic-go-disable-ecn", "dialer-ip4p-convert"},
+    "geox-url": {"geoip", "mmdb", "asn", "geosite"},
+    "external-controller-cors": {"allow-origins",
+                                 "allow-private-network"},
+}
+
+
+def _audit_k11935(cfg, label, failures):
+    for section, allowed in K11935.items():
+        obj = cfg if section is None else cfg.get(section)
+        if obj is None:
+            continue
+        if not isinstance(obj, dict):
+            failures.append(f"{label}: {section} is not a mapping")
+            continue
+        extra = set(obj) - allowed
+        if extra:
+            failures.append(
+                f"{label}: fields outside Mihomo v1.19.35 "
+                f"{section or 'top-level'}: {sorted(extra)}")
 
 
 def check_skeleton(path):
@@ -217,6 +312,18 @@ def _audit_clash(ls, sk, label, body, failures):
     if "fallback" in dns or dns.get("respect-rules") is not False:
         failures.append(f"{label}: clash dns fallback/respect-rules "
                         f"posture broken")
+    # Part 4: v1.19.35 field allowlist + dns/top differential vs the
+    # skeleton (byte-identical in the CF edition).
+    _audit_k11935(cfg, label, failures)
+    if dns.get("fake-ip-disable-mapping") is not False:
+        failures.append(f"{label}: fake-ip-disable-mapping not "
+                        f"pinned false: "
+                        f"{dns.get('fake-ip-disable-mapping')}")
+    if dns != (sk.get("dns") or {}):
+        failures.append(f"{label}: generated dns != skeleton dns")
+    if set(cfg) != set(sk):
+        failures.append(f"{label}: top-level keys != skeleton: "
+                        f"{sorted(set(cfg) ^ set(sk))}")
 
     for pname, pv in (cfg.get("rule-providers") or {}).items():
         px = (pv or {}).get("proxy")
@@ -318,6 +425,114 @@ def _audit_singbox(sksb, label, body, failures):
               f"{len((cfg.get('route') or {}).get('rules') or [])} rules)")
 
 
+def check_kernel11935(ls, failures):
+    import yaml
+    yaml_in = (
+        "proxies:\n"
+        "  - {name: sn-yaml, type: snell, server: sn.example.com, "
+        "port: 443, psk: p, version: 6, userkey: client-1}\n"
+        "  - {name: gost-yaml, type: gost-relay, "
+        "server: relay.example.com, port: 443, udp: true, tls: true, "
+        "mux: true, ws: true, ws-opts: {path: /ws, headers: "
+        "{Host: relay.example.com}}}\n"
+        "  - {name: ss-yaml, type: ss, server: ss.example.com, "
+        "port: 8388, cipher: aes-256-gcm, password: p}\n")
+    json_in = json.dumps({"proxies": [
+        {"name": "sn-json", "type": "snell", "server": "sn.example.com",
+         "port": 443, "psk": "p", "version": 6, "userkey": "client-1"},
+        {"name": "gost-json", "type": "gost-relay",
+         "server": "relay.example.com", "port": 443, "ws": True,
+         "ws-opts": {"path": "/ws",
+                     "headers": {"Host": "relay.example.com"}}}]})
+    uri_in = ("snell://p@sn.example.com:443?version=6"
+              "&userkey=client-1#sn-uri|"
+              "relay+mwss://u:p@relay.example.com:443?path=/ws"
+              "&host=relay.example.com#gost-uri")
+    for label, items in (("yaml", yaml_in), ("json", json_in),
+                         ("uri", uri_in)):
+        body, _ = ls.build_config("clash", items,
+                                  origin="https://check.test")
+        cfg = yaml.safe_load(body)
+        by_type = {p.get("type"): p for p in cfg.get("proxies") or []
+                   if isinstance(p, dict)}
+        sn = by_type.get("snell") or {}
+        if sn.get("userkey") != "client-1":
+            failures.append(f"k11935/{label}: snell userkey lost: {sn}")
+        go = by_type.get("gost-relay") or {}
+        if go.get("ws") is not True or \
+                (go.get("ws-opts") or {}).get("path") != "/ws" or \
+                ((go.get("ws-opts") or {}).get("headers") or {}
+                 ).get("Host") != "relay.example.com":
+            failures.append(f"k11935/{label}: gost-relay ws/ws-opts "
+                            f"lost: {go}")
+        if label == "yaml" and go.get("mux") is not True:
+            failures.append(f"k11935/yaml: gost-relay mux lost: {go}")
+    # xhttp window: URI extra + YAML, native-xhttp opt-in path.
+    xh_uri = ("vless://00000000-0000-0000-0000-000000000000"
+              "@x.example.com:443?security=tls&type=xhttp&path=/xh"
+              "&host=x.example.com&extra="
+              + json.dumps({"maxReceiveBufferPerStream": 8388608,
+                            "downloadSettings": {
+                                "maxReceiveBufferPerStream": 0}}))
+    xh_yaml = (
+        "proxies:\n  - name: xh-yaml\n    type: vless\n"
+        "    server: x.example.com\n    port: 443\n"
+        "    uuid: 00000000-0000-0000-0000-000000000000\n"
+        "    tls: true\n    network: xhttp\n"
+        "    xhttp-opts: {path: /xh, host: x.example.com, "
+        "max-receive-buffer-per-stream: 8388608, "
+        "download-settings: {max-receive-buffer-per-stream: 0}}\n")
+    saved = os.environ.get("XHTTP_NATIVE")
+    os.environ["XHTTP_NATIVE"] = "1"
+    try:
+        for label, items in (("uri", xh_uri), ("yaml", xh_yaml)):
+            body, _ = ls.build_config("clash", items,
+                                      origin="https://check.test")
+            cfg = yaml.safe_load(body)
+            node = next((p for p in cfg.get("proxies") or []
+                         if isinstance(p, dict)
+                         and p.get("type") == "vless"), {})
+            xh = node.get("xhttp-opts") or {}
+            if node.get("network") != "xhttp" or \
+                    xh.get("max-receive-buffer-per-stream") != 8388608 or \
+                    (xh.get("download-settings") or {}).get(
+                        "max-receive-buffer-per-stream") != 0:
+                failures.append(f"k11935/xhttp-{label}: window lost: "
+                                f"{node}")
+    finally:
+        if saved is None:
+            os.environ.pop("XHTTP_NATIVE", None)
+        else:
+            os.environ["XHTTP_NATIVE"] = saved
+    # sing-box: no snell/gost-relay equivalent — drop, don't crash.
+    body, _ = ls.build_config("singbox", yaml_in,
+                              origin="https://check.test")
+    types = {o.get("type") for o in json.loads(body)["outbounds"]}
+    if "snell" in types or "gost-relay" in types or \
+            "shadowsocks" not in types:
+        failures.append(f"k11935/singbox: unsupported nodes not "
+                        f"dropped cleanly: {sorted(t for t in types if t)}")
+    # Fallback DNS + clash-base carry the pinned field; the
+    # msftncsi spelling is the corrected one everywhere.
+    if ls.CLASH_DNS.get("fake-ip-disable-mapping") is not False:
+        failures.append("k11935: CLASH_DNS fake-ip-disable-mapping "
+                        "not pinned false")
+    _audit_k11935({"dns": ls.CLASH_DNS}, "k11935/CLASH_DNS", failures)
+    base = ls._clashbase_load() or {}
+    if (base.get("dns") or {}).get("fake-ip-disable-mapping") is not False:
+        failures.append("k11935: clash-base fake-ip-disable-mapping "
+                        "not pinned false")
+    for fname in ("skeleton_clash.json", "clash-base.json",
+                  "mihomoScript.js"):
+        text = open(os.path.join(HERE, fname), encoding="utf-8").read()
+        if "msftnsci" in text:
+            failures.append(f"k11935: {fname} carries the msftnsci typo")
+        if "msftncsi" not in text:
+            failures.append(f"k11935: {fname} lost +.msftncsi.com")
+    if not failures:
+        print("OK: Mihomo v1.19.35 node/DNS alignment checks pass")
+
+
 def check_paths():
     sys.path.insert(0, HERE)
     os.chdir(HERE)
@@ -346,6 +561,7 @@ def check_paths():
                             f"environment must be able to run it")
             continue
         _audit_clash(ls, sk, label, body, failures)
+    check_kernel11935(ls, failures)
     sb_cases = [
         ("singbox/own", []),
         ("singbox/overlay", ["_own_singbox_chain"]),

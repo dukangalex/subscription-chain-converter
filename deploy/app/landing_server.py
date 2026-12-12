@@ -72,6 +72,22 @@ def _b64d(s):
     return base64.b64decode(s + "=" * (-len(s) % 4))
 
 
+def _xhttp_window(v):
+    """Mihomo v1.19.35 xhttp-opts.max-receive-buffer-per-stream
+    (bytes, HTTP/2 only; 0 = library default). The kernel rejects
+    values outside 0..2147483647, so an out-of-range input is
+    dropped rather than emitted into a config the core refuses."""
+    if v is None or v == "" or isinstance(v, bool):
+        return None
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(v, float) and not v.is_integer():
+        return None
+    return n if 0 <= n <= 2147483647 else None
+
+
 def _apply_transport(node, q):
     net = (q.get("type") or ["tcp"])[0].lower()
     node["network"] = net
@@ -121,6 +137,27 @@ def _apply_transport(node, q):
                         ("xPaddingMethod", "x-padding-method")):
                     if ex.get(src):
                         xh[dst] = str(ex[src])
+                win = _xhttp_window(
+                    ex.get("maxReceiveBufferPerStream",
+                           ex.get("max-receive-buffer-per-stream")))
+                if win is not None:
+                    xh["max-receive-buffer-per-stream"] = win
+                dl = ex.get("downloadSettings") or ex.get("download-settings")
+                if isinstance(dl, dict):
+                    ds = {}
+                    dwin = _xhttp_window(
+                        dl.get("maxReceiveBufferPerStream",
+                               dl.get("max-receive-buffer-per-stream")))
+                    if dwin is not None:
+                        ds["max-receive-buffer-per-stream"] = dwin
+                    if dl.get("path"):
+                        ds["path"] = str(dl["path"])
+                    if dl.get("host"):
+                        ds["host"] = str(dl["host"])
+                    if isinstance(dl.get("headers"), dict):
+                        ds["headers"] = dl["headers"]
+                    if ds:
+                        xh["download-settings"] = ds
                 xm = ex.get("xmux")
                 if isinstance(xm, dict):
                     rs = {}
@@ -138,6 +175,11 @@ def _apply_transport(node, q):
                         xh["reuse-settings"] = rs
             except Exception:
                 pass  # malformed extra: path/host/mode still apply
+        qwin = _xhttp_window(
+            (q.get("max-receive-buffer-per-stream")
+             or q.get("maxReceiveBufferPerStream") or [None])[0])
+        if qwin is not None:
+            xh["max-receive-buffer-per-stream"] = qwin
         node["xhttp-opts"] = xh
         if q.get("alpn"):
             node["alpn"] = [s.strip() for s in q["alpn"][0].split(",")
@@ -303,6 +345,87 @@ def parse_uri(line):
                     "tls": True}
             if q.get("sni"):
                 node["servername"] = q["sni"][0]
+            return node
+        if scheme == "snell":
+            # snell://psk@host:port?version=6&userkey=<ClientID>&udp=1
+            # Mihomo v1.19.35: userkey is the v6 per-user ClientID.
+            node = {"name": name, "type": "snell", "server": host,
+                    "port": port or 443,
+                    "psk": (q.get("psk") or [_unq(u.username or "")])[0]}
+            if q.get("version"):
+                try:
+                    node["version"] = int(q["version"][0])
+                except ValueError:
+                    pass
+            uk = (q.get("userkey") or q.get("userKey")
+                  or q.get("user-key") or [None])[0]
+            if uk:
+                node["userkey"] = uk
+            if (q.get("udp") or [""])[0] in ("1", "true"):
+                node["udp"] = True
+            if (q.get("reuse") or [""])[0] in ("1", "true"):
+                node["reuse"] = True
+            if q.get("mode"):
+                node["mode"] = q["mode"][0]
+            if q.get("obfs"):
+                node["obfs-opts"] = {"mode": q["obfs"][0]}
+                if q.get("obfs-host"):
+                    node["obfs-opts"]["host"] = q["obfs-host"][0]
+            return node
+        gost_flags = {
+            "gost-relay": {}, "relay": {},
+            "relay+tls": {"tls": True}, "relay+ws": {"ws": True},
+            "relay+wss": {"ws": True, "tls": True},
+            "relay+mws": {"ws": True, "mux": True},
+            "relay+mwss": {"ws": True, "mux": True, "tls": True},
+            "relay+mtls": {"mux": True, "tls": True},
+        }.get(scheme)
+        if gost_flags is not None:
+            # gost-relay://user:pass@host:port?ws=1&path=/ws&host=h
+            # (GOST relay+<transport> spellings map to the same
+            # flags). Mihomo v1.19.35: ws + ws-opts{path,headers};
+            # mux with tls and no ws selects relay+mtls.
+            node = {"name": name, "type": "gost-relay", "server": host,
+                    "port": port or 443}
+            if u.username:
+                node["username"] = _unq(u.username)
+            if u.password:
+                node["password"] = _unq(u.password)
+
+            def _flag(key, dflt):
+                v = (q.get(key) or [None])[0]
+                if v is None:
+                    return dflt
+                return v.lower() in ("1", "true")
+
+            if _flag("forward", False):
+                node["forward"] = True
+            if _flag("udp", False):
+                node["udp"] = True
+            if _flag("tls", bool(gost_flags.get("tls"))):
+                node["tls"] = True
+            if _flag("mux", bool(gost_flags.get("mux"))):
+                node["mux"] = True
+            wspath = (q.get("path") or [None])[0]
+            wshost = (q.get("host") or [None])[0]
+            if _flag("ws", bool(gost_flags.get("ws")) or bool(wspath or wshost)):
+                node["ws"] = True
+                ws = {}
+                if wspath:
+                    ws["path"] = wspath
+                if wshost:
+                    ws["headers"] = {"Host": wshost}
+                if ws:
+                    node["ws-opts"] = ws
+            if q.get("sni"):
+                node["sni"] = q["sni"][0]
+            fp = (q.get("fp") or q.get("client-fingerprint") or [None])[0]
+            if fp:
+                node["client-fingerprint"] = fp
+            ins = (q.get("insecure") or q.get("allowInsecure")
+                   or [""])[0]
+            if ins in ("1", "true"):
+                node["skip-cert-verify"] = True
             return node
         if scheme in ("http", "https"):
             # HTTP(S) proxy endpoints are handed out as bare links
@@ -543,6 +666,10 @@ def _transport_sb(node):
                 "service_name": (node.get("grpc-opts") or {}).get(
                     "grpc-service-name", "")}
     return None
+
+
+SB_SUPPORTED = {"ss", "shadowsocks", "vless", "vmess", "trojan",
+                "tuic", "hysteria2", "hy2", "anytls", "http"}
 
 
 def sb_emit(node):
@@ -1033,11 +1160,19 @@ def _build_config_impl(target, items, sink=None):
         raise ValueError("没有可用节点")
     if target == "singbox":
         cfg = _skeleton("skeleton_singbox.json")
+        # sing-box has no snell / gost-relay outbound (and no xhttp
+        # transport — those nodes arrive here already degraded to
+        # ws), so unsupported types are dropped from sing-box
+        # output instead of failing the whole conversion.
         emitted = []
         for n in plain_nodes:
+            if (n.get("type") or "").lower() not in SB_SUPPORTED:
+                continue
             o = sb_emit(n)
             o.pop("detour", None)
             emitted.append(o)
+        if not emitted:
+            raise ValueError("没有可用节点")
         tags = [o["tag"] for o in emitted]
         out = []
         for o in cfg["outbounds"]:
@@ -1222,6 +1357,8 @@ CLASH_DNS = {
     "enhanced-mode": "fake-ip",
     "fake-ip-range": "198.18.0.1/15",
     "fake-ip-range6": "2001:2::1/48",
+    # Mihomo v1.19.35: explicit false = keep IP->host mapping cache.
+    "fake-ip-disable-mapping": False,
     "fake-ip-filter": ["*.lan", "*.local", "localhost.ptlogin2.qq.com"],
     "respect-rules": False,
     "default-nameserver": [
@@ -3130,7 +3267,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.16 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.17 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3365,7 +3502,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.16";
+  var CURVER="1.3.17";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}

@@ -87,6 +87,20 @@ function xmuxExtraOf(node) {
     }
     if (Object.keys(xm).length) out.xmux = xm;
   }
+  if (xh["max-receive-buffer-per-stream"] !== undefined) {
+    out.maxReceiveBufferPerStream = xh["max-receive-buffer-per-stream"];
+  }
+  const dl = xh["download-settings"];
+  if (dl && typeof dl === "object") {
+    const ds = {};
+    if (dl["max-receive-buffer-per-stream"] !== undefined) {
+      ds.maxReceiveBufferPerStream = dl["max-receive-buffer-per-stream"];
+    }
+    if (dl.path) ds.path = dl.path;
+    if (dl.host) ds.host = dl.host;
+    if (dl.headers) ds.headers = dl.headers;
+    if (Object.keys(ds).length) out.downloadSettings = ds;
+  }
   if (xh["x-padding-obfs-mode"]) out.xPaddingObfsMode = true;
   if (xh["x-padding-key"]) out.xPaddingKey = xh["x-padding-key"];
   if (xh["x-padding-header"]) out.xPaddingHeader = xh["x-padding-header"];

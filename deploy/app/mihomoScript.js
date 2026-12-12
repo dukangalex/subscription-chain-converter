@@ -2469,6 +2469,9 @@ function buildDnsAndHostsConfig(config, filteredProxies) {
     'enhanced-mode': 'fake-ip',
     'fake-ip-range': '198.18.0.1/15',
     'fake-ip-range6': '2001:2::1/48',
+    // Mihomo v1.19.35: explicit false keeps the IP->host mapping cache
+    // (current behaviour); true is untested on real devices.
+    'fake-ip-disable-mapping': false,
     'fake-ip-filter': [
       'rule-set:private',
       'rule-set:fakeip_filter',
@@ -2509,7 +2512,7 @@ function buildDnsAndHostsConfig(config, filteredProxies) {
   return { dns, hosts, proxies: mappedProxies };
 }
 
-// --- 安全基线（对齐 Mihomo v1.19.32） ---
+// --- 安全基线（对齐 Mihomo v1.19.35） ---
 const securityBaseline = {
   'mixed-port': 7890,
   'allow-lan': false,

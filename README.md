@@ -14,6 +14,12 @@
 > mapping file, never embedded in generated links, never written to logs.
 > This document is an implementation-ready specification: architecture,
 > algorithms, parameters, deployment, verification and operations.
+> Generated Mihomo configurations are aligned with **Mihomo v1.19.35**:
+> every emitted field exists in that kernel's config schema,
+> `dns.fake-ip-disable-mapping` is pinned to `false` (preserving the
+> IP-to-host mapping cache), and the v1.19.35 node fields — snell
+> `userkey`, gost-relay `ws`/`ws-opts`, vless xhttp
+> `max-receive-buffer-per-stream` — survive conversion.
 
 > **Implementations:** This repository contains the VPS implementation
 > (`deploy/`). The Cloudflare Workers edition is a separate repository,
@@ -547,7 +553,10 @@ skeleton and its rule organization — is original to this project.
 # 自托管订阅转换与链式代理后端 · 落地实施文案
 
 本文是一份可直接照着实施的工程规格：目标、架构、核心算法、参数定版、部署
-手册、验证手册与运维手册。文中所有域名、端口、路径均为示例值
+手册、验证手册与运维手册。生成配置对齐 **Mihomo v1.19.35**：字段均在
+该内核配置模式内，`dns.fake-ip-disable-mapping` 固定为 `false` 保留
+IP→域名映射缓存，snell `userkey`、gost-relay `ws`/`ws-opts`、vless
+xhttp `max-receive-buffer-per-stream` 等新字段转换不丢失。文中所有域名、端口、路径均为示例值
 （`sub.example.com` 等），实施时替换为自己的即可。
 
 > **Implementations / 落地形态**：本仓库含 VPS 落地实现（`deploy/`）。
