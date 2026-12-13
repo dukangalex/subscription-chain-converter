@@ -148,7 +148,7 @@ def _apply_transport(node, q):
                             if s.strip()]
 
 
-def _apply_xhttp_policy(nodes, target):
+def _apply_xhttp_policy(nodes, target, xhttp_packet=False):
     """Mirror of the CF edition's applyXhttpPolicy. Mihomo
     consumes xhttp natively (verified on current kernels
     2026-12-13), so clash output keeps it by default with
@@ -168,13 +168,25 @@ def _apply_xhttp_policy(nodes, target):
         # kept-native stream-mode node carries the warning in its
         # name; the mode itself is left as the link stated it.
         mark = "（stream模式，CF后需packet-up）"
+        packet_mark = "（已自动改packet-up）"
         for n in nodes:
             if str(n.get("network") or "").lower() != "xhttp":
                 continue
-            mode = str((n.get("xhttp-opts") or {}).get("mode")
-                       or "").lower()
-            if (mode in ("stream-up", "stream-one")
-                    and n.get("name")
+            xh = n.setdefault("xhttp-opts", {})
+            mode = str(xh.get("mode") or "").lower()
+            if mode not in ("stream-up", "stream-one"):
+                continue
+            # Explicit consent (xhttp_packet=1 in the conversion
+            # link, or the page checkbox stored on the short
+            # link): rewrite the mode and say so in the name.
+            # Without consent the mode stays and the name carries
+            # the warning instead.
+            if xhttp_packet:
+                xh["mode"] = "packet-up"
+                if (n.get("name")
+                        and not str(n["name"]).endswith(packet_mark)):
+                    n["name"] = str(n["name"]) + packet_mark
+            elif (n.get("name")
                     and not str(n["name"]).endswith(mark)):
                 n["name"] = str(n["name"]) + mark
         return nodes
@@ -1035,17 +1047,20 @@ def _prepare_plain_nodes(nodes):
     return kept, rename_map
 
 
-def build_config(target, items, origin=None, sink=None):
-    body, ctype = _build_config_impl(target, items, sink)
+def build_config(target, items, origin=None, sink=None,
+                 xhttp_packet=False):
+    body, ctype = _build_config_impl(target, items, sink,
+                                     xhttp_packet)
     return _materialize(body, origin), ctype
 
 
-def _build_config_impl(target, items, sink=None):
+def _build_config_impl(target, items, sink=None,
+                       xhttp_packet=False):
     nodes = gather(items, sink)
     if not nodes:
         raise ValueError("没有可用节点")
     plain_nodes, rename_map = _prepare_plain_nodes(nodes)
-    _apply_xhttp_policy(plain_nodes, target)
+    _apply_xhttp_policy(plain_nodes, target, xhttp_packet)
     if not plain_nodes:
         raise ValueError("没有可用节点")
     if target == "singbox":
@@ -1206,9 +1221,10 @@ def _build_config_impl(target, items, sink=None):
 STAGE = {"cur": "-"}
 
 
-def sub_convert(target, items, sink=None):
+def sub_convert(target, items, sink=None, xhttp_packet=False):
     """Kept name/signature from the subconverter era; conversion is local."""
-    return build_config(target, items, sink=sink)[0]
+    return build_config(target, items, sink=sink,
+                        xhttp_packet=xhttp_packet)[0]
 
 
 # ------------------------------------------------------------------- merge
@@ -2017,18 +2033,21 @@ def _finish_chain_singbox(body):
         print("chain mark pass (singbox) failed:", e, flush=True)
     return body
 
-def merge_singbox(entry_items, exit_items, origin=None, sink=None):
+def merge_singbox(entry_items, exit_items, origin=None, sink=None,
+                  xhttp_packet=False):
     body, ctype = _merge_singbox_impl(entry_items, exit_items, origin,
-                                      sink)
+                                      sink, xhttp_packet)
     return _materialize(body, origin), ctype
 
 
 def _merge_singbox_impl(entry_items, exit_items, origin=None,
-                        sink=None):
+                        sink=None, xhttp_packet=False):
     STAGE["cur"] = "entry-convert"
-    ecfg = json.loads(sub_convert("singbox", entry_items, sink))
+    ecfg = json.loads(sub_convert("singbox", entry_items, sink,
+                                  xhttp_packet))
     STAGE["cur"] = "exit-convert"
-    xcfg = json.loads(sub_convert("singbox", exit_items, sink))
+    xcfg = json.loads(sub_convert("singbox", exit_items, sink,
+                                  xhttp_packet))
     STAGE["cur"] = "merge"
     enodes, xnodes = _nodes(ecfg), _nodes(xcfg)
     if not enodes or not xnodes:
@@ -2422,7 +2441,8 @@ def _run_textchain(target, entry_pool, exit_pool):
     return r.stdout
 
 
-def merge_text_chain(target, entry_items, exit_items, sink=None):
+def merge_text_chain(target, entry_items, exit_items, sink=None,
+                     xhttp_packet=False):
     """Chain build for the text formats, mirroring the CF edition's
     mergeTextChain: pools come from this edition's own gather; the
     rendering itself is the shared textchain.js. V2Ray share links
@@ -2430,20 +2450,24 @@ def merge_text_chain(target, entry_items, exit_items, sink=None):
     tier's plain link set and the entries are not even fetched."""
     if target == "v2ray":
         STAGE["cur"] = "exit-convert"
-        xnodes = gather(exit_items)
+        xnodes = _apply_xhttp_policy(gather(exit_items, sink),
+                                     target, xhttp_packet)
         STAGE["cur"] = "merge"
         return (_run_textchain(target, [], xnodes),
                 "text/plain; charset=utf-8")
     STAGE["cur"] = "entry-convert"
-    enodes = _apply_xhttp_policy(gather(entry_items, sink), target)
+    enodes = _apply_xhttp_policy(gather(entry_items, sink), target,
+                                 xhttp_packet)
     STAGE["cur"] = "exit-convert"
-    xnodes = _apply_xhttp_policy(gather(exit_items, sink), target)
+    xnodes = _apply_xhttp_policy(gather(exit_items, sink), target,
+                                 xhttp_packet)
     STAGE["cur"] = "merge"
     return (_run_textchain(target, enodes, xnodes),
             "text/plain; charset=utf-8")
 
 
-def _plain_text_local(target, items, sink=None):
+def _plain_text_local(target, items, sink=None,
+                      xhttp_packet=False):
     """Local plain-text rendering for link-only inputs that carry
     HTTP(S) proxy endpoints. The delegated backend reads a bare
     https://host:port item as a subscription URL and fails on it,
@@ -2475,7 +2499,8 @@ def _plain_text_local(target, items, sink=None):
                  if c == "node" or os.path.exists(c)), None)
     if node is None or not os.path.exists(script):
         return None
-    plain = _apply_xhttp_policy(gather(items, sink), target)
+    plain = _apply_xhttp_policy(gather(items, sink), target,
+                                xhttp_packet)
     r = subprocess.run(
         [node, script],
         input=json.dumps({"target": target, "plain": plain}),
@@ -2485,19 +2510,22 @@ def _plain_text_local(target, items, sink=None):
     return (r.stdout, "text/plain; charset=utf-8")
 
 
-def merge_clash(entry_items, exit_items, origin=None, sink=None):
+def merge_clash(entry_items, exit_items, origin=None, sink=None,
+                xhttp_packet=False):
     body, ctype = _merge_clash_impl(entry_items, exit_items, origin,
-                                    sink)
+                                    sink, xhttp_packet)
     return _materialize(body, origin), ctype
 
 
 def _merge_clash_impl(entry_items, exit_items, origin=None,
-                      sink=None):
+                      sink=None, xhttp_packet=False):
     import yaml
     STAGE["cur"] = "entry-convert"
-    ey = yaml.safe_load(sub_convert("clash", entry_items, sink))
+    ey = yaml.safe_load(sub_convert("clash", entry_items, sink,
+                                    xhttp_packet))
     STAGE["cur"] = "exit-convert"
-    xy = yaml.safe_load(sub_convert("clash", exit_items, sink))
+    xy = yaml.safe_load(sub_convert("clash", exit_items, sink,
+                                    xhttp_packet))
     STAGE["cur"] = "merge"
     if not isinstance(ey, dict) or not isinstance(xy, dict):
         raise ValueError("转换失败")
@@ -2875,6 +2903,11 @@ def _store_link(record, want_code=None, force=False):
                             != record["expire"]):
                         rec["expire"] = record["expire"]
                         dirty = True
+                    if (record.get("xpacket")
+                            and rec.get("xpacket")
+                            != record["xpacket"]):
+                        rec["xpacket"] = record["xpacket"]
+                        dirty = True
                     if dirty:
                         _save_links(links)
                     return want_code
@@ -2901,6 +2934,10 @@ def _store_link(record, want_code=None, force=False):
                 if (record.get("expire")
                         and rec.get("expire") != record["expire"]):
                     rec["expire"] = record["expire"]
+                    dirty = True
+                if (record.get("xpacket")
+                        and rec.get("xpacket") != record["xpacket"]):
+                    rec["xpacket"] = record["xpacket"]
                     dirty = True
                 if dirty:
                     _save_links(links)
@@ -3092,6 +3129,7 @@ footer a{color:#5eead4}
 <input id="usedN" placeholder="如 20G，不填单位按 GB">
 <label>到期（可选，自建订阅自己填，客户端里显示到期日）</label>
 <input type="date" id="expireN">
+<label><input type="checkbox" id="xpacketN" style="width:auto"> xhttp stream 模式自动改 packet-up（服务端在 Cloudflare 边缘之后时 stream 模式会卡死，勾选即同意自动改）</label>
 <button class="go" id="goN" data-s="idle" onclick="genN()"><span class="go-l">生成转换链接</span><i class="go-sp" aria-hidden="true"></i><svg class="go-ck" viewBox="0 0 24 24" aria-hidden="true"><path d="m5.5 12.5 4.5 4.5 8.5-9.5"/></svg><i class="go-ring" aria-hidden="true"></i></button>
 <div class="err" id="errN"></div>
 <div class="out" id="outN"></div>
@@ -3120,13 +3158,14 @@ footer a{color:#5eead4}
 <input id="usedC" placeholder="如 20G，不填单位按 GB">
 <label>到期（可选，自建订阅自己填，客户端里显示到期日）</label>
 <input type="date" id="expireC">
+<label><input type="checkbox" id="xpacketC" style="width:auto"> xhttp stream 模式自动改 packet-up（服务端在 Cloudflare 边缘之后时 stream 模式会卡死，勾选即同意自动改）</label>
 <button class="go" id="goC" data-s="idle" onclick="genC()"><span class="go-l">生成链式订阅链接</span><i class="go-sp" aria-hidden="true"></i><svg class="go-ck" viewBox="0 0 24 24" aria-hidden="true"><path d="m5.5 12.5 4.5 4.5 8.5-9.5"/></svg><i class="go-ring" aria-hidden="true"></i></button>
 <div class="err" id="errC"></div>
 <div class="out" id="outC"></div>
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.18 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.19 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3174,6 +3213,7 @@ function restore(){
       if(rec.traffic) $("trafficC").value=fmtTraffic(rec.traffic);
       if(rec.used) $("usedC").value=fmtTraffic(rec.used);
       if(rec.expire) $("expireC").value=fmtExpire(rec.expire);
+      if(rec.xpacket) $("xpacketC").checked=true;
     }else{
       mode("n");
       $("u").value=(rec.url||"").split("|").join("\n");
@@ -3183,6 +3223,7 @@ function restore(){
       if(rec.traffic) $("trafficN").value=fmtTraffic(rec.traffic);
       if(rec.used) $("usedN").value=fmtTraffic(rec.used);
       if(rec.expire) $("expireN").value=fmtExpire(rec.expire);
+      if(rec.xpacket) $("xpacketN").checked=true;
     }
     $("rok").style.display="block";
   }).catch(function(){
@@ -3277,8 +3318,8 @@ function genN(){attemptN(false)}
 function attemptN(force){
   var it=itemsOf("u");hideErr("errN");clearFlags($("secN"));
   if(!it.length){showErr("errN","先粘贴节点或订阅链接");flagField($("u"),true);return}
-  var tg=$("t").value, cd=$("codeN").value.trim(), nm=$("nameN").value.trim(), tf=$("trafficN").value.trim(), ud=$("usedN").value.trim(), ex=$("expireN").value;
-  var body={target:tg,url:it.join("|")}; if(cd)body.code=cd; if(force)body.force=true; if(nm)body.name=nm; if(tf)body.traffic=tf; if(ud)body.used=ud; if(ex)body.expire=ex;
+  var tg=$("t").value, cd=$("codeN").value.trim(), nm=$("nameN").value.trim(), tf=$("trafficN").value.trim(), ud=$("usedN").value.trim(), ex=$("expireN").value, xp=$("xpacketN").checked;
+  var body={target:tg,url:it.join("|")}; if(cd)body.code=cd; if(force)body.force=true; if(nm)body.name=nm; if(tf)body.traffic=tf; if(ud)body.used=ud; if(ex)body.expire=ex; if(xp)body.xhttp_packet=1;
   var btn=$("goN");btn.disabled=true;goState(btn,"busy");$("secN").classList.add("is-busy");
   shorten(body).then(function(res){
     if(res.ok){goState(btn,"ok");
@@ -3301,14 +3342,14 @@ function attemptN(force){
       if(res.status===409&&!force){askOverwrite("N",cd,function(){attemptN(true)},"codeN")}else{showErr("errN",res.text||"生成失败");if(cd&&res.status===400)flagField($("codeN"),true)}
     }else{
       var base=(tg==="clash"||tg==="singbox")?"/conv":"/sub";
-      var u2=location.origin+base+"?target="+tg+"&url="+encodeURIComponent(it.join("|"))+(nm?"&name="+encodeURIComponent(nm):"")+(tf?"&traffic="+encodeURIComponent(tf):"")+(ud?"&used="+encodeURIComponent(ud):"")+(ex?"&expire="+encodeURIComponent(ex):"");
+      var u2=location.origin+base+"?target="+tg+"&url="+encodeURIComponent(it.join("|"))+(nm?"&name="+encodeURIComponent(nm):"")+(tf?"&traffic="+encodeURIComponent(tf):"")+(ud?"&used="+encodeURIComponent(ud):"")+(ex?"&expire="+encodeURIComponent(ex):"")+(xp?"&xhttp_packet=1":"");
       render("outN",[{tag:"订阅链接（长链接）",url:u2}],"短链服务暂不可用，已生成长链接");
     }
   }).catch(function(){
     if(cd){showErr("errN","生成失败，请稍后再试")}
     else{
       var base=(tg==="clash"||tg==="singbox")?"/conv":"/sub";
-      var u2=location.origin+base+"?target="+tg+"&url="+encodeURIComponent(it.join("|"))+(nm?"&name="+encodeURIComponent(nm):"")+(tf?"&traffic="+encodeURIComponent(tf):"")+(ud?"&used="+encodeURIComponent(ud):"")+(ex?"&expire="+encodeURIComponent(ex):"");
+      var u2=location.origin+base+"?target="+tg+"&url="+encodeURIComponent(it.join("|"))+(nm?"&name="+encodeURIComponent(nm):"")+(tf?"&traffic="+encodeURIComponent(tf):"")+(ud?"&used="+encodeURIComponent(ud):"")+(ex?"&expire="+encodeURIComponent(ex):"")+(xp?"&xhttp_packet=1":"");
       render("outN",[{tag:"订阅链接（长链接）",url:u2}],"短链服务暂不可用，已生成长链接");
     }
   }).finally(function(){
@@ -3320,8 +3361,8 @@ function genC(){attemptC(false)}
 function attemptC(force){
   var a=itemsOf("ein"), b=itemsOf("eout");hideErr("errC");clearFlags($("secC"));
   if(!a.length||!b.length){showErr("errC","入口和出口都要填");if(!a.length)flagField($("ein"),true);else if(!b.length)flagField($("eout"),true);if(!a.length&&!b.length)flagField($("eout"),false);return}
-  var tg=$("tc").value, cd=$("codeC").value.trim(), nm=$("nameC").value.trim(), tf=$("trafficC").value.trim(), ud=$("usedC").value.trim(), ex=$("expireC").value;
-  var body={target:tg,entry:a.join("|"),exit:b.join("|")}; if(cd)body.code=cd; if(force)body.force=true; if(nm)body.name=nm; if(tf)body.traffic=tf; if(ud)body.used=ud; if(ex)body.expire=ex;
+  var tg=$("tc").value, cd=$("codeC").value.trim(), nm=$("nameC").value.trim(), tf=$("trafficC").value.trim(), ud=$("usedC").value.trim(), ex=$("expireC").value, xp=$("xpacketC").checked;
+  var body={target:tg,entry:a.join("|"),exit:b.join("|")}; if(cd)body.code=cd; if(force)body.force=true; if(nm)body.name=nm; if(tf)body.traffic=tf; if(ud)body.used=ud; if(ex)body.expire=ex; if(xp)body.xhttp_packet=1;
   var btn=$("goC");btn.disabled=true;goState(btn,"busy");$("secC").classList.add("is-busy");
   shorten(body).then(function(res){
     if(res.ok){goState(btn,"ok");
@@ -3342,13 +3383,13 @@ function attemptC(force){
     }else if(cd){
       if(res.status===409&&!force){askOverwrite("C",cd,function(){attemptC(true)},"codeC")}else{showErr("errC",res.text||"生成失败");if(cd&&res.status===400)flagField($("codeC"),true)}
     }else{
-      var u2=location.origin+"/chain?target="+tg+"&entry="+encodeURIComponent(a.join("|"))+"&exit="+encodeURIComponent(b.join("|"))+(nm?"&name="+encodeURIComponent(nm):"")+(tf?"&traffic="+encodeURIComponent(tf):"")+(ud?"&used="+encodeURIComponent(ud):"")+(ex?"&expire="+encodeURIComponent(ex):"");
+      var u2=location.origin+"/chain?target="+tg+"&entry="+encodeURIComponent(a.join("|"))+"&exit="+encodeURIComponent(b.join("|"))+(nm?"&name="+encodeURIComponent(nm):"")+(tf?"&traffic="+encodeURIComponent(tf):"")+(ud?"&used="+encodeURIComponent(ud):"")+(ex?"&expire="+encodeURIComponent(ex):"")+(xp?"&xhttp_packet=1":"");
       render("outC",[{tag:"订阅链接（长链接）",url:u2}],"短链服务暂不可用，已生成长链接");
     }
   }).catch(function(){
     if(cd){showErr("errC","生成失败，请稍后再试")}
     else{
-      var u2=location.origin+"/chain?target="+tg+"&entry="+encodeURIComponent(a.join("|"))+"&exit="+encodeURIComponent(b.join("|"))+(nm?"&name="+encodeURIComponent(nm):"")+(tf?"&traffic="+encodeURIComponent(tf):"")+(ud?"&used="+encodeURIComponent(ud):"")+(ex?"&expire="+encodeURIComponent(ex):"");
+      var u2=location.origin+"/chain?target="+tg+"&entry="+encodeURIComponent(a.join("|"))+"&exit="+encodeURIComponent(b.join("|"))+(nm?"&name="+encodeURIComponent(nm):"")+(tf?"&traffic="+encodeURIComponent(tf):"")+(ud?"&used="+encodeURIComponent(ud):"")+(ex?"&expire="+encodeURIComponent(ex):"")+(xp?"&xhttp_packet=1":"");
       render("outC",[{tag:"订阅链接（长链接）",url:u2}],"短链服务暂不可用，已生成长链接");
     }
   }).finally(function(){
@@ -3361,7 +3402,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.18";
+  var CURVER="1.3.19";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
@@ -3467,6 +3508,8 @@ class H(BaseHTTPRequestHandler):
             expire_ts = _clean_expire(data.get("expire"))
             if expire_ts:
                 record["expire"] = expire_ts
+            if data.get("xhttp_packet") in (1, "1", True):
+                record["xpacket"] = 1
             code = _store_link(record, want or None,
                                data.get("force") is True)
             if code is None:
@@ -3534,13 +3577,16 @@ class H(BaseHTTPRequestHandler):
                 try:
                     if want == "singbox":
                         body, ctype = merge_singbox(
-                            rec["entry"], rec["exit"], origin, sink)
+                            rec["entry"], rec["exit"], origin, sink,
+                            bool(rec.get("xpacket")))
                     elif want == "clash":
                         body, ctype = merge_clash(
-                            rec["entry"], rec["exit"], origin, sink)
+                            rec["entry"], rec["exit"], origin, sink,
+                            bool(rec.get("xpacket")))
                     else:
                         body, ctype = merge_text_chain(
-                            want, rec["entry"], rec["exit"], sink)
+                            want, rec["entry"], rec["exit"], sink,
+                            bool(rec.get("xpacket")))
                 except Exception as e:
                     import sys
                     print(f"chain error via short link "
@@ -3555,8 +3601,9 @@ class H(BaseHTTPRequestHandler):
             if target in ("singbox", "clash") and items:
                 sink = _new_ui_sink()
                 try:
-                    body, ctype = build_config(target, items, origin,
-                                               sink)
+                    body, ctype = build_config(
+                        target, items, origin, sink,
+                        bool(rec.get("xpacket")))
                 except Exception as e:
                     return self._send(502, f"convert failed: {e}")
                 return self._send(200, body, ctype,
@@ -3564,7 +3611,9 @@ class H(BaseHTTPRequestHandler):
             if items:
                 sink = _new_ui_sink()
                 try:
-                    local = _plain_text_local(target, items, sink)
+                    local = _plain_text_local(
+                        target, items, sink,
+                        bool(rec.get("xpacket")))
                 except Exception as e:
                     return self._send(502, f"convert failed: {e}")
                 if local:
@@ -3601,17 +3650,19 @@ class H(BaseHTTPRequestHandler):
             sub_traffic = _clean_traffic((qs.get("traffic") or [""])[0])
             sub_used = _clean_traffic((qs.get("used") or [""])[0])
             sub_expire = _clean_expire((qs.get("expire") or [""])[0])
+            sub_packet = (qs.get("xhttp_packet") or [""])[0] == "1"
             sink = _new_ui_sink()
             if target in ("singbox", "clash") and items:
                 try:
                     body, ctype = build_config(target, items, origin,
-                                               sink)
+                                               sink, sub_packet)
                 except Exception as e:
                     return self._send(502, f"convert failed: {e}")
                 return self._send(200, body, ctype, name=sub_name, userinfo=_userinfo_from_sink(sink, sub_traffic, sub_used, sub_expire))
             if items:
                 try:
-                    local = _plain_text_local(target, items, sink)
+                    local = _plain_text_local(target, items, sink,
+                                              sub_packet)
                 except Exception as e:
                     return self._send(502, f"convert failed: {e}")
                 if local:
@@ -3638,11 +3689,13 @@ class H(BaseHTTPRequestHandler):
             sub_traffic = _clean_traffic((qs.get("traffic") or [""])[0])
             sub_used = _clean_traffic((qs.get("used") or [""])[0])
             sub_expire = _clean_expire((qs.get("expire") or [""])[0])
+            sub_packet = (qs.get("xhttp_packet") or [""])[0] == "1"
             if target not in ("singbox", "clash") or not items:
                 return self._send(400, "bad request")
             sink = _new_ui_sink()
             try:
-                body, ctype = build_config(target, items, origin, sink)
+                body, ctype = build_config(target, items, origin, sink,
+                                           sub_packet)
             except Exception as e:
                 import sys
                 print(f"conv error target={target} err={e!r}",
@@ -3658,6 +3711,7 @@ class H(BaseHTTPRequestHandler):
             sub_traffic = _clean_traffic((qs.get("traffic") or [""])[0])
             sub_used = _clean_traffic((qs.get("used") or [""])[0])
             sub_expire = _clean_expire((qs.get("expire") or [""])[0])
+            sub_packet = (qs.get("xhttp_packet") or [""])[0] == "1"
             if target not in _CHAIN_TARGETS or not entry or not exit_:
                 return self._send(400, "bad request")
             STAGE["cur"] = "start"
@@ -3665,13 +3719,13 @@ class H(BaseHTTPRequestHandler):
             try:
                 if target == "singbox":
                     body, ctype = merge_singbox(entry, exit_, origin,
-                                                sink)
+                                                sink, sub_packet)
                 elif target == "clash":
                     body, ctype = merge_clash(entry, exit_, origin,
-                                              sink)
+                                              sink, sub_packet)
                 else:
                     body, ctype = merge_text_chain(target, entry, exit_,
-                                                   sink)
+                                                   sink, sub_packet)
             except Exception as e:
                 import sys
                 print(f"chain error target={target} stage={STAGE['cur']} err={e!r}",
