@@ -73,7 +73,11 @@ def _b64d(s):
 
 
 def _apply_transport(node, q):
+    # splithttp is the pre-rename alias of xhttp; normalize so
+    # every downstream path sees one transport name.
     net = (q.get("type") or ["tcp"])[0].lower()
+    if net == "splithttp":
+        net = "xhttp"
     node["network"] = net
     if net == "ws":
         ws = {}
@@ -145,24 +149,18 @@ def _apply_transport(node, q):
 
 
 def _apply_xhttp_policy(nodes, target):
-    """Mirror of the CF edition's applyXhttpPolicy. Native XHTTP is
-    kept only for clash output when this deployment opts in via the
-    XHTTP_NATIVE=1 environment variable (older Mihomo kernels
-    reject xhttp nodes outright, so the default protects them);
-    v2ray share links always keep it. Kept-native nodes are forced
-    to packet-up: the stream modes send one never-ending request
-    body, which the Cloudflare edge holds and resets before it can
-    reach a Worker (integration edition, measured 2026-12-06), and
-    packet-up is equally standard against a native Xray server.
-    Everywhere else the node degrades to WebSocket with the same
-    path/host, which the same endpoint accepts."""
-    native = (os.environ.get("XHTTP_NATIVE") == "1"
+    """Mirror of the CF edition's applyXhttpPolicy. Mihomo
+    consumes xhttp natively (verified on current kernels
+    2026-12-13), so clash output keeps it by default with
+    mode/host/path/sni/alpn exactly as the link stated them; a
+    deployment serving older kernels can opt out with
+    XHTTP_NATIVE=0. v2ray share links always keep it. sing-box
+    has no xhttp transport, and neither do the Surge/Loon/QuanX
+    formats, so there the node degrades to WebSocket with the
+    same path/host — and says so in its name, never silently."""
+    native = (os.environ.get("XHTTP_NATIVE") != "0"
               and target == "clash")
     if native or target == "v2ray":
-        for n in nodes:
-            if str(n.get("network") or "").lower() != "xhttp":
-                continue
-            n.setdefault("xhttp-opts", {})["mode"] = "packet-up"
         return nodes
     for n in nodes:
         if str(n.get("network") or "").lower() != "xhttp":
@@ -180,6 +178,9 @@ def _apply_xhttp_policy(nodes, target):
             n.pop("ws-opts", None)
         n.pop("xhttp-opts", None)
         n.pop("alpn", None)
+        mark = "（xhttp降级WS）"
+        if n.get("name") and not str(n["name"]).endswith(mark):
+            n["name"] = str(n["name"]) + mark
     return nodes
 
 
@@ -3109,7 +3110,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.16 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.17 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
