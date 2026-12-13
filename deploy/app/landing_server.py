@@ -161,6 +161,22 @@ def _apply_xhttp_policy(nodes, target):
     native = (os.environ.get("XHTTP_NATIVE") != "0"
               and target == "clash")
     if native or target == "v2ray":
+        # Stream modes send one never-ending request body; behind
+        # the Cloudflare edge that body is held and the node hangs
+        # (measured 2026-12-06), while packet-up passes. The
+        # converter cannot know where the server sits, so a
+        # kept-native stream-mode node carries the warning in its
+        # name; the mode itself is left as the link stated it.
+        mark = "（stream模式，CF后需packet-up）"
+        for n in nodes:
+            if str(n.get("network") or "").lower() != "xhttp":
+                continue
+            mode = str((n.get("xhttp-opts") or {}).get("mode")
+                       or "").lower()
+            if (mode in ("stream-up", "stream-one")
+                    and n.get("name")
+                    and not str(n["name"]).endswith(mark)):
+                n["name"] = str(n["name"]) + mark
         return nodes
     for n in nodes:
         if str(n.get("network") or "").lower() != "xhttp":
@@ -3110,7 +3126,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.17 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.18 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3345,7 +3361,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.17";
+  var CURVER="1.3.18";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
