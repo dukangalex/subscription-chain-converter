@@ -2469,9 +2469,6 @@ function buildDnsAndHostsConfig(config, filteredProxies) {
     'enhanced-mode': 'fake-ip',
     'fake-ip-range': '198.18.0.1/15',
     'fake-ip-range6': '2001:2::1/48',
-    // Mihomo v1.19.35: explicit false keeps the IP->host mapping cache
-    // (current behaviour); true is untested on real devices.
-    'fake-ip-disable-mapping': false,
     'fake-ip-filter': [
       'rule-set:private',
       'rule-set:fakeip_filter',
@@ -2512,7 +2509,7 @@ function buildDnsAndHostsConfig(config, filteredProxies) {
   return { dns, hosts, proxies: mappedProxies };
 }
 
-// --- 安全基线（对齐 Mihomo v1.19.35） ---
+// --- 安全基线（对齐 Mihomo v1.19.32） ---
 const securityBaseline = {
   'mixed-port': 7890,
   'allow-lan': false,
@@ -2908,7 +2905,7 @@ function main(config, context) {
     'auto-detect-interface': true,
     // v1.19.32：dns-hijack 的 tcp:// 前缀会被丢掉，any 会改写成 0.0.0.0。
     // 未指定地址 + 53 会同时劫持 TCP 与 UDP，一条即可，与官方示例一致。
-    'dns-hijack': ['0.0.0.0:53'],
+    'dns-hijack': ['0.0.0.0:53', '[::]:53'],
     'udp-timeout': 300,
     // 排除本机，避免 127.0.0.1:18080 这类订阅转换器被 TUN 收走后规则集更新 EOF。
     'route-exclude-address': ['127.0.0.0/8', '::1/128'],

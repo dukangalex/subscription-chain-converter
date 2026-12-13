@@ -1097,10 +1097,11 @@ function main(config) {
   var dnsServers = [
     { type: "fakeip", tag: "dns-fakeip", inet4_range: "198.18.0.0/15", inet6_range: "fc00::/18" },
     cnDns,
-    remoteDns,
-    cnDns6,
-    remoteDns6
+    remoteDns
   ];
+  if (!disableIpv6) {
+    dnsServers.push(cnDns6, remoteDns6);
+  }
   var dnsRules = [];
   if (!disableIpv6) {
     dnsServers.unshift({
@@ -1114,9 +1115,9 @@ function main(config) {
     dnsRules.push({ domain: ["dns.alidns.com", "dns.google"], server: "dns-hosts" });
   }
   if (chinaDirect) {
-    // Dual-stack: CN AAAA queries go to the domestic IPv6 resolver,
-    // ahead of the general CN rule (same posture as the skeleton).
-    dnsRules.push({ rule_set: ["geosite-cn", "geosite-geolocation-cn"], query_type: ["AAAA"], server: "dns-cn6" });
+    if (!disableIpv6) {
+      dnsRules.push({ rule_set: ["geosite-cn", "geosite-geolocation-cn"], query_type: ["AAAA"], server: "dns-cn6" });
+    }
     dnsRules.push({ rule_set: ["geosite-cn", "geosite-geolocation-cn"], server: "dns-cn" });
   }
   dnsRules.push({ query_type: ["HTTPS", "SVCB"], action: "reject" });
