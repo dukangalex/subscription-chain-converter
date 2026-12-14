@@ -1139,11 +1139,9 @@ def _build_config_impl(target, items, sink=None,
                           "outbounds": [auto] + list(members),
                           "interrupt_exist_connections": False})
         if pairs:
-            # Region pairs sit right before 默认代理 (aligned with
-            # the CF edition).
-            _di = next((i for i, o in enumerate(out)
-                        if o.get("tag") == "默认代理"), len(out))
-            out[_di:_di] = pairs
+            # Region pairs rank last among outbounds
+            # (2026-12-14, aligned with the CF edition).
+            out.extend(pairs)
             no_append = {"GLOBAL", "默认代理", "自动选择",
                          "AdBlock", "远控工具", "直连"}
             for g in out:
@@ -1181,7 +1179,7 @@ def _build_config_impl(target, items, sink=None,
                 o["outbounds"] = ["自动选择"] + [
                     m for m in o["outbounds"] if m != "自动选择"]
                 o["default"] = "自动选择"
-        cfg["outbounds"] = out
+        cfg["outbounds"] = _default_group_first(out, "tag")
         return (json.dumps(cfg, ensure_ascii=False, indent=2),
                 "application/json; charset=utf-8")
     import yaml
@@ -1239,9 +1237,9 @@ def _build_config_impl(target, items, sink=None,
             "exclude-type": "DIRECT", "hidden": True,
             "proxies": list(members)})
     if region_groups:
-        # Region pairs lead the group list (aligned with the CF
-        # edition).
-        groups = region_groups + groups
+        # Region pairs rank last in the group list
+        # (2026-12-14, aligned with the CF edition).
+        groups = groups + region_groups
         no_append = {"GLOBAL", "默认代理", "自动选择",
                      "直连", "AdBlock", "远控工具"}
         for g in groups:
@@ -1279,7 +1277,7 @@ def _build_config_impl(target, items, sink=None,
         ds = g.get("default-selected")
         if ds is not None and ds not in (g.get("proxies") or []):
             g.pop("default-selected", None)
-    cfg["proxy-groups"] = groups
+    cfg["proxy-groups"] = _default_group_first(groups, "name")
     return (yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False),
             "text/yaml; charset=utf-8")
 
@@ -1880,6 +1878,18 @@ def _dedupe_chain_names(entry_names, exit_names):
             [claim(n) for n in exit_names])
 
 
+def _default_group_first(groups, key):
+    """Group list order (2026-12-14): 默认代理 first, the other
+    functional / policy groups in the middle, region groups last
+    (callers append region groups before calling this)."""
+    for i, g in enumerate(groups):
+        if g.get(key) == "默认代理":
+            if i:
+                groups.insert(0, groups.pop(i))
+            break
+    return groups
+
+
 def _chain_region_groups_clash(entry_names):
     """Entry-side region groups for a chain build, as in the app:
     a hidden url-test auto subgroup (first member = the region's
@@ -2013,7 +2023,8 @@ def _region_group_names():
 def _align_fallback_clash(groups, entry_names):
     """Bring a fallback chain build (script or built-in merge) to
     the same group shape as the skeleton path, as in the app:
-    entry-side region groups lead ([auto, ...members, load]),
+    entry-side region groups rank last ([auto, ...members, load]
+    per region, appended after every other group),
     默认代理 is [链式落地, 自动选择, ...regions], strategy
     groups are [默认代理, 自动选择, ...regions, 链式落地],
     漏网之鱼 is [默认代理, ...regions, 链式落地], the 自动选择
@@ -2061,14 +2072,14 @@ def _align_fallback_clash(groups, entry_names):
         ds = g.get("default-selected")
         if ds is not None and ds not in (g.get("proxies") or []):
             g.pop("default-selected", None)
-    return region_groups + groups
+    return _default_group_first(groups + region_groups, "name")
 
 
 def _align_fallback_singbox(outbounds, entry_names):
     """sing-box twin of _align_fallback_clash （默认代理 is
     [链式落地, 自动选择, ...regions] defaulting to 链式落地；
     no 手动选择 group, no region load subgroup). Leaf outbounds
-    pass through; region groups lead the groups."""
+    pass through; region groups rank last among outbounds."""
     region_groups, plan = _chain_region_groups_singbox(entry_names)
     stale = _region_group_names()
     outbounds = [o for o in outbounds
@@ -2111,9 +2122,7 @@ def _align_fallback_singbox(outbounds, entry_names):
                 o["default"] = o["outbounds"][0]
             else:
                 o.pop("default", None)
-    gi = next((i for i, o in enumerate(outbounds)
-               if "outbounds" in o), len(outbounds))
-    return outbounds[:gi] + region_groups + outbounds[gi:]
+    return _default_group_first(outbounds + region_groups, "tag")
 
 
 def _sb_leaf_fix(o):
@@ -2178,7 +2187,9 @@ def _own_clash_chain(eprox, xprox, origin=None):
             ds = g.get("default-selected")
             if ds is not None and ds not in (g.get("proxies") or []):
                 g.pop("default-selected", None)
-        sk["proxy-groups"] = region_groups + groups
+        # Region groups rank last, 默认代理 first (2026-12-14).
+        sk["proxy-groups"] = _default_group_first(
+            groups + region_groups, "name")
         return (yaml.safe_dump(sk, allow_unicode=True, sort_keys=False),
                 "text/yaml; charset=utf-8")
     except Exception as e:
@@ -2218,11 +2229,9 @@ def _own_singbox_chain(enodes, xnodes, origin=None):
             out.append(o)
         region_groups, plan = _chain_region_groups_singbox(en)
         _inject_chain_regions_singbox(out, plan)
-        # Region pairs lead, before the first group outbound.
-        _gi = next((i for i, o in enumerate(out)
-                    if "outbounds" in o), len(out))
-        out[_gi:_gi] = region_groups
-        sk["outbounds"] = out
+        # Region pairs rank last, 默认代理 first (2026-12-14).
+        out.extend(region_groups)
+        sk["outbounds"] = _default_group_first(out, "tag")
         return (json.dumps(sk, ensure_ascii=False, indent=2),
                 "application/json; charset=utf-8")
     except Exception as e:
@@ -3491,7 +3500,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.24 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.25 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3728,7 +3737,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.24";
+  var CURVER="1.3.25";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}

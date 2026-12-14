@@ -929,13 +929,11 @@ function assembleSurge(entries, exits) {
   const xn = exits.map((p) => p.name);
   const plan = regionPlan(entries ? en : xn);
   lines.push("", "[Proxy Group]");
-  for (const q of plan.pairs) {
-    const auto = q.name + "-自动选择";
-    lines.push(`${auto} = url-test, ${q.members.join(", ")}, ` +
-      `url=${TEST_URL}, interval=180, tolerance=200`);
-    lines.push(`${q.name} = select, ` +
-      [auto, ...q.members, ...(entries ? [EXIT_AUTO] : [])].join(", "));
-  }
+  // Proxy ranks first in the group section (2026-12-14).
+  lines.push("Proxy = select, " + [
+    ...(entries ? [EXIT_AUTO] : []), AUTO_GROUP,
+    ...plan.selectNames, ...(entries ? en : xn),
+  ].join(", "));
   if (entries) {
     lines.push(`${ENTRY_AUTO_SUB} = url-test, ${en.join(", ")}, ` +
       `url=${TEST_URL}, interval=180, tolerance=200`);
@@ -944,13 +942,17 @@ function assembleSurge(entries, exits) {
       `url=${TEST_URL}, interval=180, tolerance=200`);
     lines.push(`${EXIT_AUTO} = select, ${EXIT_AUTO_SUB}, ${xn.join(", ")}`);
   }
-  lines.push("Proxy = select, " + [
-    ...(entries ? [EXIT_AUTO] : []), AUTO_GROUP,
-    ...plan.selectNames, ...(entries ? en : xn),
-  ].join(", "));
   const pool = entries ? en : xn;
   lines.push(`${AUTO_GROUP} = url-test, ${pool.join(", ")}, ` +
     `url=${TEST_URL}, interval=180, tolerance=200`);
+  // Region groups rank last in the group section (2026-12-14).
+  for (const q of plan.pairs) {
+    const auto = q.name + "-自动选择";
+    lines.push(`${auto} = url-test, ${q.members.join(", ")}, ` +
+      `url=${TEST_URL}, interval=180, tolerance=200`);
+    lines.push(`${q.name} = select, ` +
+      [auto, ...q.members, ...(entries ? [EXIT_AUTO] : [])].join(", "));
+  }
   lines.push("", "[Rule]");
   for (const [cidr] of PRIVATE_RULES) {
     lines.push(`IP-CIDR,${cidr},DIRECT,no-resolve`);
@@ -979,13 +981,11 @@ function assembleLoon(entries, exits) {
       `${CHAIN_GROUP} = ${ENTRY_AUTO},${EXIT_AUTO},udp=true`);
   }
   lines.push("", "[Proxy Group]");
-  for (const q of plan.pairs) {
-    const auto = q.name + "-自动选择";
-    lines.push(`${auto} = url-test,${q.members.join(",")},` +
-      `url=${TEST_URL},interval=180,tolerance=200`);
-    lines.push(`${q.name} = select,` +
-      [auto, ...q.members, ...(entries ? [EXIT_AUTO] : [])].join(","));
-  }
+  // Proxy ranks first in the group section (2026-12-14).
+  lines.push("Proxy = select," + [
+    ...(entries ? [CHAIN_GROUP, EXIT_AUTO] : []), AUTO_GROUP,
+    ...plan.selectNames, ...(entries ? en : xn),
+  ].join(","));
   if (entries) {
     lines.push(`${ENTRY_AUTO_SUB} = url-test,${en.join(",")},` +
       `url=${TEST_URL},interval=180,tolerance=200`);
@@ -994,13 +994,17 @@ function assembleLoon(entries, exits) {
       `url=${TEST_URL},interval=180,tolerance=200`);
     lines.push(`${EXIT_AUTO} = select,${EXIT_AUTO_SUB},${xn.join(",")}`);
   }
-  lines.push("Proxy = select," + [
-    ...(entries ? [CHAIN_GROUP, EXIT_AUTO] : []), AUTO_GROUP,
-    ...plan.selectNames, ...(entries ? en : xn),
-  ].join(","));
   const pool = entries ? en : xn;
   lines.push(`${AUTO_GROUP} = url-test,${pool.join(",")},` +
     `url=${TEST_URL},interval=180,tolerance=200`);
+  // Region groups rank last in the group section (2026-12-14).
+  for (const q of plan.pairs) {
+    const auto = q.name + "-自动选择";
+    lines.push(`${auto} = url-test,${q.members.join(",")},` +
+      `url=${TEST_URL},interval=180,tolerance=200`);
+    lines.push(`${q.name} = select,` +
+      [auto, ...q.members, ...(entries ? [EXIT_AUTO] : [])].join(","));
+  }
   lines.push("", "[Rule]");
   for (const [cidr] of PRIVATE_RULES) {
     lines.push(`IP-CIDR,${cidr},DIRECT,no-resolve`);
@@ -1025,13 +1029,11 @@ function assembleQuanx(entries, exits) {
   const xn = exits.map((p) => p.name);
   const plan = regionPlan(entries ? en : xn);
   lines.push("", "[policy]");
-  for (const q of plan.pairs) {
-    const auto = q.name + "-自动选择";
-    lines.push(`url-latency-benchmark=${auto}, ${q.members.join(", ")}, ` +
-      "check-interval=180, tolerance=200");
-    lines.push(`static=${q.name}, ` +
-      [auto, ...q.members, ...(entries ? [EXIT_AUTO] : [])].join(", "));
-  }
+  // Proxy ranks first in the policy section (2026-12-14).
+  lines.push("static=Proxy, " + [
+    ...(entries ? [EXIT_AUTO] : []), AUTO_GROUP,
+    ...plan.selectNames, ...(entries ? en : xn),
+  ].join(", "));
   if (entries) {
     lines.push(`url-latency-benchmark=${ENTRY_AUTO_SUB}, ${en.join(", ")}, ` +
       "check-interval=180, tolerance=200");
@@ -1040,13 +1042,17 @@ function assembleQuanx(entries, exits) {
       "check-interval=180, tolerance=200");
     lines.push(`static=${EXIT_AUTO}, ${EXIT_AUTO_SUB}, ${xn.join(", ")}`);
   }
-  lines.push("static=Proxy, " + [
-    ...(entries ? [EXIT_AUTO] : []), AUTO_GROUP,
-    ...plan.selectNames, ...(entries ? en : xn),
-  ].join(", "));
   const pool = entries ? en : xn;
   lines.push(`url-latency-benchmark=${AUTO_GROUP}, ${pool.join(", ")}, ` +
     "check-interval=180, tolerance=200");
+  // Region groups rank last in the policy section (2026-12-14).
+  for (const q of plan.pairs) {
+    const auto = q.name + "-自动选择";
+    lines.push(`url-latency-benchmark=${auto}, ${q.members.join(", ")}, ` +
+      "check-interval=180, tolerance=200");
+    lines.push(`static=${q.name}, ` +
+      [auto, ...q.members, ...(entries ? [EXIT_AUTO] : [])].join(", "));
+  }
   lines.push("", "[filter_local]");
   for (const [cidr] of PRIVATE_RULES) {
     lines.push(`ip-cidr, ${cidr}, direct`);
