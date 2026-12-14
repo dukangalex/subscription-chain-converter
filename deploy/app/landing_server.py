@@ -1516,7 +1516,7 @@ def _overlay_chain(enodes, xnodes):
 
     _exit_group = {"type": "urltest", "tag": EXIT_AUTO,
                    "outbounds": list(exit_tags), "url": TEST_URL,
-                   "interval": "1m", "tolerance": 100,
+                   "interval": "15s", "tolerance": 50,
                    "interrupt_exist_connections": False}
     for _t, _g in _live.items():
         if _t in _region:
@@ -1564,7 +1564,10 @@ def _overlay_chain(enodes, xnodes):
     _main_g = _live.get(_main_tag) or {}
     _mem = [m for m in (_main_g.get("outbounds") or [])
             if m not in (EXIT_AUTO, ENTRY_AUTO)]
-    _main_g["outbounds"] = [EXIT_AUTO, ENTRY_AUTO] + _mem
+    # The entry group is never a selectable landing choice: picking
+    # it alone would bypass the exit hop (AngelaMihomo chain logic).
+    _main_g["outbounds"] = [EXIT_AUTO] + _mem
+    _main_g["default"] = EXIT_AUTO
     out["outbounds"] = _final_obs
     return json.dumps(out, ensure_ascii=False, indent=2), \
         "application/json; charset=utf-8"
@@ -2124,7 +2127,7 @@ def _merge_singbox_impl(entry_items, exit_items, origin=None,
     # ENTRY tier's tolerance tightened to 50 — entry checks are
     # one-hop with small jitter, so the anti-flap argument for
     # 100 does not apply there; the exit tier keeps 100.
-    urltest = {"url": TEST_URL, "interval": "20s", "tolerance": 100}
+    urltest = {"url": TEST_URL, "interval": "15s", "tolerance": 50}
     out.append({"type": "urltest", "tag": ENTRY_AUTO,
                 "outbounds": [emap[o["tag"]] for o in enodes],
                 **{**urltest, "interval": "20s", "tolerance": 50}})
@@ -3195,7 +3198,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.21 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.22 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3432,7 +3435,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.21";
+  var CURVER="1.3.22";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}

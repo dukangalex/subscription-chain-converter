@@ -87,20 +87,6 @@ function xmuxExtraOf(node) {
     }
     if (Object.keys(xm).length) out.xmux = xm;
   }
-  if (xh["max-receive-buffer-per-stream"] !== undefined) {
-    out.maxReceiveBufferPerStream = xh["max-receive-buffer-per-stream"];
-  }
-  const dl = xh["download-settings"];
-  if (dl && typeof dl === "object") {
-    const ds = {};
-    if (dl["max-receive-buffer-per-stream"] !== undefined) {
-      ds.maxReceiveBufferPerStream = dl["max-receive-buffer-per-stream"];
-    }
-    if (dl.path) ds.path = dl.path;
-    if (dl.host) ds.host = dl.host;
-    if (dl.headers) ds.headers = dl.headers;
-    if (Object.keys(ds).length) out.downloadSettings = ds;
-  }
   if (xh["x-padding-obfs-mode"]) out.xPaddingObfsMode = true;
   if (xh["x-padding-key"]) out.xPaddingKey = xh["x-padding-key"];
   if (xh["x-padding-header"]) out.xPaddingHeader = xh["x-padding-header"];
@@ -619,13 +605,13 @@ function assembleSurge(entries, exits) {
     lines.push(`${ENTRY_AUTO} = url-test, ${en.join(", ")}, ` +
       `url=${TEST_URL}, interval=20, tolerance=50`);
     lines.push(`${EXIT_AUTO} = url-test, ${xn.join(", ")}, ` +
-      `url=${TEST_URL}, interval=20, tolerance=100`);
+      `url=${TEST_URL}, interval=15, tolerance=50`);
   }
   lines.push("Proxy = select, " +
-    (entries ? `${EXIT_AUTO}, ${ENTRY_AUTO}, ` : "") +
+    (entries ? `${EXIT_AUTO}, ` : "") +
     `${AUTO_GROUP}, ${all.join(", ")}, DIRECT`);
   lines.push(`${AUTO_GROUP} = url-test, ${xn.join(", ")}, ` +
-    `url=${TEST_URL}, interval=20, tolerance=100`);
+    `url=${TEST_URL}, interval=15, tolerance=50`);
   lines.push("", "[Rule]");
   for (const [cidr] of PRIVATE_RULES) {
     lines.push(`IP-CIDR,${cidr},DIRECT,no-resolve`);
@@ -658,13 +644,13 @@ function assembleLoon(entries, exits) {
     lines.push(`${ENTRY_AUTO} = url-test,${en.join(",")},` +
       `url=${TEST_URL},interval=20,tolerance=50`);
     lines.push(`${EXIT_AUTO} = url-test,${xn.join(",")},` +
-      `url=${TEST_URL},interval=20,tolerance=100`);
+      `url=${TEST_URL},interval=15,tolerance=50`);
   }
   lines.push("Proxy = select," +
-    (entries ? `${CHAIN_GROUP},${EXIT_AUTO},${ENTRY_AUTO},` : "") +
+    (entries ? `${CHAIN_GROUP},${EXIT_AUTO},` : "") +
     `${AUTO_GROUP},${all.join(",")},DIRECT`);
   lines.push(`${AUTO_GROUP} = url-test,${xn.join(",")},` +
-    `url=${TEST_URL},interval=20,tolerance=100`);
+    `url=${TEST_URL},interval=15,tolerance=50`);
   lines.push("", "[Rule]");
   for (const [cidr] of PRIVATE_RULES) {
     lines.push(`IP-CIDR,${cidr},DIRECT,no-resolve`);
@@ -693,13 +679,13 @@ function assembleQuanx(entries, exits) {
     lines.push(`url-latency-benchmark=${ENTRY_AUTO}, ${en.join(", ")}, ` +
       "check-interval=20, tolerance=50");
     lines.push(`url-latency-benchmark=${EXIT_AUTO}, ${xn.join(", ")}, ` +
-      "check-interval=20, tolerance=100");
+      "check-interval=15, tolerance=50");
   }
   lines.push("static=Proxy, " +
-    (entries ? `${EXIT_AUTO}, ${ENTRY_AUTO}, ` : "") +
+    (entries ? `${EXIT_AUTO}, ` : "") +
     `${AUTO_GROUP}, ${all.join(", ")}, direct`);
   lines.push(`url-latency-benchmark=${AUTO_GROUP}, ${xn.join(", ")}, ` +
-    "check-interval=20, tolerance=100");
+    "check-interval=15, tolerance=50");
   lines.push("", "[filter_local]");
   for (const [cidr] of PRIVATE_RULES) {
     lines.push(`ip-cidr, ${cidr}, direct`);
