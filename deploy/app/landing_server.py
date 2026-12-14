@@ -1000,7 +1000,7 @@ def _region_plan(names):
     select_names = [q[0] for q in pairs]
     pair_names = []
     for q in pairs:
-        pair_names += [q[0] + "-自动选择", q[0]]
+        pair_names += [q[0] + "-自动选择", q[0], q[0] + "-负载均衡"]
     return {"pairs": pairs, "select_names": select_names,
             "pair_names": pair_names}
 
@@ -1043,8 +1043,11 @@ RESERVED_NAMES = {
 }
 RESERVED_NAMES.update(n for n, _f, _s in REGION_DEFS)
 RESERVED_NAMES.update(n + "-自动选择" for n, _f, _s in REGION_DEFS)
+RESERVED_NAMES.update(n + "-负载均衡" for n, _f, _s in REGION_DEFS)
 RESERVED_NAMES.update(n for n, _i, _c in EXTRA_DEFS)
 RESERVED_NAMES.update(n + "-自动选择" for n, _i, _c in EXTRA_DEFS)
+RESERVED_NAMES.update(n + "-负载均衡" for n, _i, _c in EXTRA_DEFS)
+RESERVED_NAMES.add("其他节点-负载均衡")
 
 
 def _prepare_plain_nodes(nodes):
@@ -1129,22 +1132,31 @@ def _build_config_impl(target, items, sink=None,
             auto = pname + "-自动选择"
             pairs.append({"type": "urltest", "tag": auto,
                           "outbounds": list(members),
-                          "url": "http://www.gstatic.com/generate_204",
+                          "url": "https://www.gstatic.com/generate_204",
                           "interval": "1m", "tolerance": 100,
                           "interrupt_exist_connections": False})
             pairs.append({"type": "selector", "tag": pname,
                           "outbounds": [auto] + list(members),
                           "interrupt_exist_connections": False})
         if pairs:
-            out.extend(pairs)
-            no_append = {"GLOBAL", "默认代理", "手动选择", "自动选择",
+            # Region pairs sit right before 默认代理 (aligned with
+            # the CF edition).
+            _di = next((i for i, o in enumerate(out)
+                        if o.get("tag") == "默认代理"), len(out))
+            out[_di:_di] = pairs
+            no_append = {"GLOBAL", "默认代理", "自动选择",
                          "AdBlock", "远控工具", "直连"}
             for g in out:
                 if not isinstance(g.get("outbounds"), list):
                     continue
                 if g.get("tag") == "默认代理":
-                    g["outbounds"] = (plan["select_names"]
-                                      + g["outbounds"])
+                    # 默认代理 = [自动选择, ...regions] in a plain
+                    # build: regions sit right after 自动选择.
+                    _ai = (g["outbounds"].index("自动选择") + 1
+                           if "自动选择" in g["outbounds"] else 0)
+                    g["outbounds"] = (g["outbounds"][:_ai]
+                                      + plan["select_names"]
+                                      + g["outbounds"][_ai:])
                 elif g.get("tag") == "GLOBAL":
                     g["outbounds"] = g["outbounds"] + [
                         t for t in plan["pair_names"]
@@ -1198,6 +1210,7 @@ def _build_config_impl(target, items, sink=None,
     region_groups = []
     for pname, icon, members in plan["pairs"]:
         auto = pname + "-自动选择"
+        load = pname + "-负载均衡"
         region_groups.append({
             "name": auto, "type": "url-test", "interval": 600,
             "timeout": 3000,
@@ -1212,19 +1225,36 @@ def _build_config_impl(target, items, sink=None,
             "url": "https://www.apple.com/library/test/success.html",
             "lazy": True, "max-failed-times": 3,
             "empty-fallback": "REJECT",
-            "proxies": [auto] + list(members)}
+            "proxies": [auto] + list(members) + [load]}
         if icon:
             sel["icon"] = icon
         region_groups.append(sel)
+        region_groups.append({
+            "name": load, "type": "load-balance",
+            "strategy": "sticky-sessions", "interval": 600,
+            "timeout": 3000,
+            "url": "https://www.apple.com/library/test/success.html",
+            "lazy": True, "max-failed-times": 3,
+            "empty-fallback": "REJECT",
+            "exclude-type": "DIRECT", "hidden": True,
+            "proxies": list(members)})
     if region_groups:
-        groups.extend(region_groups)
-        no_append = {"GLOBAL", "默认代理", "手动选择", "自动选择",
-                     "负载均衡", "故障转移", "直连", "AdBlock", "远控工具"}
+        # Region pairs lead the group list (aligned with the CF
+        # edition).
+        groups = region_groups + groups
+        no_append = {"GLOBAL", "默认代理", "自动选择",
+                     "直连", "AdBlock", "远控工具"}
         for g in groups:
             if not isinstance(g.get("proxies"), list):
                 continue
             if g.get("name") == "默认代理":
-                g["proxies"] = plan["select_names"] + g["proxies"]
+                # 默认代理 = [自动选择, ...regions] in a plain
+                # build: regions sit right after 自动选择.
+                _ai = (g["proxies"].index("自动选择") + 1
+                       if "自动选择" in g["proxies"] else 0)
+                g["proxies"] = (g["proxies"][:_ai]
+                                + plan["select_names"]
+                                + g["proxies"][_ai:])
             elif g.get("name") == "GLOBAL":
                 g["proxies"] = g["proxies"] + [
                     t for t in plan["pair_names"]
@@ -1243,6 +1273,12 @@ def _build_config_impl(target, items, sink=None,
             # the chain landing group first instead.
             g["proxies"] = ["自动选择"] + [
                 m for m in g["proxies"] if m != "自动选择"]
+    for g in groups:
+        # A skeleton default-selected naming a region only holds
+        # when that region group exists in this build.
+        ds = g.get("default-selected")
+        if ds is not None and ds not in (g.get("proxies") or []):
+            g.pop("default-selected", None)
     cfg["proxy-groups"] = groups
     return (yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False),
             "text/yaml; charset=utf-8")
@@ -1381,14 +1417,16 @@ def _overlay_chain(enodes, xnodes):
     if node is None:
         return None
     base_out, entry_keys, exit_keys = [], set(), set()
-    for o in enodes:
+    _en, _xn = _dedupe_chain_names([o.get("tag") for o in enodes],
+                                   [o.get("tag") for o in xnodes])
+    for o, tag in zip(enodes, _en):
         o = dict(o)
-        o["tag"] = "入口-" + o["tag"]
+        o["tag"] = tag
         entry_keys.add((o.get("server"), o.get("server_port")))
         base_out.append(o)
-    for o in xnodes:
+    for o, tag in zip(xnodes, _xn):
         o = dict(o)
-        o["tag"] = "出口-" + o["tag"]
+        o["tag"] = tag
         exit_keys.add((o.get("server"), o.get("server_port")))
         base_out.append(o)
     tmp = tempfile.mkdtemp(prefix="sboverlay-")
@@ -1465,7 +1503,7 @@ def _overlay_chain(enodes, xnodes):
     _entry_set = set(entry_tags)
     _exit_set = set(exit_tags)
     for _tag, _g in _groups.items():
-        if _tag in (ENTRY_AUTO, "手动选择"):
+        if _tag in (ENTRY_AUTO, ENTRY_AUTO_SUB, "手动选择"):
             continue
         _mem = _g.get("outbounds")
         if isinstance(_mem, list):
@@ -1582,7 +1620,7 @@ def _overlay_chain(enodes, xnodes):
     # it alone would bypass the exit hop (AngelaMihomo chain logic).
     _main_g["outbounds"] = [EXIT_AUTO] + _mem
     _main_g["default"] = EXIT_AUTO
-    out["outbounds"] = _final_obs
+    out["outbounds"] = _align_fallback_singbox(_final_obs, entry_tags)
     return json.dumps(out, ensure_ascii=False, indent=2), \
         "application/json; charset=utf-8"
 
@@ -1761,7 +1799,7 @@ _SKELETON_CACHE = {}
 _MANIFEST_CACHE = None
 _RULES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "rules_files")
-_MEMBER_TOKENS = ("@ENTRIES@", "@EXITS@", "@ALL@")
+_MEMBER_TOKENS = ("@ENTRIES@", "@EXITS@", "@ALL@", "@POOL@")
 
 
 def _skeleton(name):
@@ -1802,6 +1840,13 @@ def _fill_members(mem, entry_names, exit_names):
             out.extend(entry_names)
         elif m == "@EXITS@":
             out.extend(exit_names)
+        elif m == "@POOL@":
+            # The shared node pool （自动选择）: entry-side in a
+            # chain build (picking a
+            # pool node never chains), the whole node set in a
+            # plain build, where entries are empty and exits carry
+            # every node.
+            out.extend(entry_names if entry_names else exit_names)
         elif m in _MEMBER_TOKENS:
             out.extend(entry_names)
             out.extend(exit_names)
@@ -1810,16 +1855,265 @@ def _fill_members(mem, entry_names, exit_names):
     return out
 
 
-def _clash_prefixed_name(prefix, name):
-    """Prefix a clash node name the way the override script's name
-    normalization leaves it: a leading flag emoji stays first and the
-    prefix becomes the second word ("🇺🇸 出口- 美国 ...")."""
-    name = name or ""
-    if (len(name) >= 2
-            and all("\U0001F1E6" <= ch <= "\U0001F1FF"
-                    for ch in name[:2])):
-        return name[:2] + " " + prefix + name[2:]
-    return prefix + name
+def _dedupe_chain_names(entry_names, exit_names):
+    """Original node names, no 入口-/出口- prefix (aligned with
+    AngelaMihomo: entry nodes keep their names). Cross-pool
+    collisions are resolved by suffixing the later name with
+    " (2)", " (3)", ... — entries are taken first, so an exit
+    colliding with an entry is the one renamed. Group and reserved
+    names are avoided the same way, so no node can shadow a group.
+    Returns (entry_names, exit_names) aligned with the inputs."""
+    used = set(RESERVED_NAMES) | set(CHAIN_GROUPS) | {
+        "direct", "Proxy", "自动测速", "⛓ 链式代理"}
+
+    def claim(raw):
+        base = str(raw or "").strip() or "节点"
+        name = base
+        i = 2
+        while name in used:
+            name = "%s (%d)" % (base, i)
+            i += 1
+        used.add(name)
+        return name
+
+    return ([claim(n) for n in entry_names],
+            [claim(n) for n in exit_names])
+
+
+def _chain_region_groups_clash(entry_names):
+    """Entry-side region groups for a chain build, as in the app:
+    a hidden url-test auto subgroup (first member = the region's
+    default), the entry members, and a hidden load-balance
+    subgroup last — [auto, ...members, <region>-负载均衡]. No
+    链式落地 inside a region group. Returns (groups, plan)."""
+    plan = _region_plan(entry_names)
+    groups = []
+    for pname, icon, members in plan["pairs"]:
+        auto = pname + "-自动选择"
+        load = pname + "-负载均衡"
+        groups.append({
+            "name": auto, "type": "url-test", "url": TEST_URL,
+            "interval": 180, "tolerance": 200, "lazy": False,
+            "timeout": 5000, "max-failed-times": 3,
+            "empty-fallback": "REJECT", "hidden": True,
+            "icon": AUTO_ICON, "proxies": list(members)})
+        sel = {"name": pname, "type": "select",
+               "empty-fallback": "REJECT",
+               "proxies": [auto] + list(members) + [load]}
+        if icon:
+            sel["icon"] = icon
+        groups.append(sel)
+        groups.append({
+            "name": load, "type": "load-balance",
+            "strategy": "sticky-sessions", "url": TEST_URL,
+            "interval": 180, "lazy": False, "timeout": 5000,
+            "max-failed-times": 3, "empty-fallback": "REJECT",
+            "hidden": True, "proxies": list(members)})
+    return groups, plan
+
+
+def _inject_chain_regions_clash(groups, plan):
+    """Offer the region groups in every selector of a chain build,
+    as in the app: 默认代理 is [链式落地, 自动选择, ...regions],
+    strategy groups and 漏网之鱼 are [默认代理, 自动选择,
+    ...regions, 链式落地] / [默认代理, ...regions, 链式落地]
+    (regions before the trailing 链式落地）, GLOBAL gains the
+    region groups. 自动选择, 远控工具 / AdBlock / 直连， the four
+    chain groups and the region groups themselves are not
+    injected. There are no 手动选择 / 故障转移 / 负载均衡
+    top-level groups."""
+    if not plan["pairs"]:
+        return
+    skip = {"自动选择", "远控工具", "AdBlock", "直连"} \
+        | set(CHAIN_GROUPS) | set(plan["pair_names"])
+    for g in groups:
+        if not isinstance(g.get("proxies"), list):
+            continue
+        name = g.get("name")
+        if name == "GLOBAL":
+            for m in plan["pair_names"]:
+                if m not in g["proxies"]:
+                    g["proxies"].append(m)
+        elif name == "默认代理":
+            _ai = (g["proxies"].index("自动选择") + 1
+                   if "自动选择" in g["proxies"] else len(g["proxies"]))
+            for m in reversed(plan["select_names"]):
+                if m not in g["proxies"]:
+                    g["proxies"].insert(_ai, m)
+        elif name in skip or g.get("type") != "select":
+            continue
+        else:
+            _xi = (g["proxies"].index(EXIT_AUTO)
+                   if EXIT_AUTO in g["proxies"] else len(g["proxies"]))
+            for m in reversed(plan["select_names"]):
+                if m not in g["proxies"]:
+                    g["proxies"].insert(_xi, m)
+
+
+def _chain_region_groups_singbox(entry_names):
+    """sing-box twin of _chain_region_groups_clash: urltest auto
+    subgroup (180s / 200) plus a selector defaulting to it,
+    [auto, ...members]. sing-box has no load-balance type, so no
+    load subgroup (format boundary), and no 链式落地 inside."""
+    plan = _region_plan(entry_names)
+    groups = []
+    for pname, _icon, members in plan["pairs"]:
+        auto = pname + "-自动选择"
+        groups.append({"type": "urltest", "tag": auto,
+                       "outbounds": list(members), "url": TEST_URL,
+                       "interval": "180s", "tolerance": 200,
+                       "interrupt_exist_connections": False})
+        groups.append({"type": "selector", "tag": pname,
+                       "outbounds": [auto] + list(members),
+                       "default": auto,
+                       "interrupt_exist_connections": False})
+    return groups, plan
+
+
+def _inject_chain_regions_singbox(outbounds, plan):
+    """sing-box twin of _inject_chain_regions_clash （默认代理 is
+    [链式落地, 自动选择, ...regions]; strategy groups and
+    漏网之鱼 gain the regions before the trailing 链式落地；
+    自动选择, AdBlock, 远控工具, 直连， the chain groups and the
+    region groups themselves do not)."""
+    if not plan["pairs"]:
+        return
+    skip = {"自动选择", "AdBlock", "远控工具", "直连"} \
+        | set(CHAIN_GROUPS) | set(plan["pair_names"])
+    for o in outbounds:
+        if not isinstance(o.get("outbounds"), list):
+            continue
+        tag = o.get("tag")
+        if tag == "默认代理":
+            _ai = (o["outbounds"].index("自动选择") + 1
+                   if "自动选择" in o["outbounds"]
+                   else len(o["outbounds"]))
+            for m in reversed(plan["select_names"]):
+                if m not in o["outbounds"]:
+                    o["outbounds"].insert(_ai, m)
+        elif tag in skip or o.get("type") != "selector":
+            continue
+        else:
+            _xi = (o["outbounds"].index(EXIT_AUTO)
+                   if EXIT_AUTO in o["outbounds"]
+                   else len(o["outbounds"]))
+            for m in reversed(plan["select_names"]):
+                if m not in o["outbounds"]:
+                    o["outbounds"].insert(_xi, m)
+
+
+def _region_group_names():
+    names = {n for n, _f, _s in REGION_DEFS}
+    names |= {n for n, _i, _c in EXTRA_DEFS}
+    names.add("其他节点")
+    return names | {n + "-自动选择" for n in list(names)} \
+        | {n + "-负载均衡" for n in list(names)}
+
+
+def _align_fallback_clash(groups, entry_names):
+    """Bring a fallback chain build (script or built-in merge) to
+    the same group shape as the skeleton path, as in the app:
+    entry-side region groups lead ([auto, ...members, load]),
+    默认代理 is [链式落地, 自动选择, ...regions], strategy
+    groups are [默认代理, 自动选择, ...regions, 链式落地],
+    漏网之鱼 is [默认代理, ...regions, 链式落地], the 自动选择
+    pool is entry-side, and there are no 手动选择 / 故障转移 /
+    负载均衡 top-level groups. Existing (exit-side or
+    script-mixed) region groups are replaced. Returns the new
+    group list."""
+    region_groups, plan = _chain_region_groups_clash(entry_names)
+    stale = _region_group_names()
+    drop = {"手动选择", "故障转移", "负载均衡"}
+    groups = [g for g in groups
+              if g.get("name") not in drop
+              and (g.get("name") not in stale
+                   or g.get("name") in CHAIN_GROUPS)]
+    names = {g.get("name") for g in groups}
+    for g in groups:
+        if isinstance(g.get("proxies"), list):
+            g["proxies"] = [m for m in g["proxies"]
+                            if m not in stale and m not in drop]
+    regions = plan["select_names"]
+    for g in groups:
+        name = g.get("name")
+        if not isinstance(g.get("proxies"), list):
+            continue
+        if name == "默认代理":
+            g["proxies"] = [EXIT_AUTO, "自动选择"] + regions
+        elif name == "自动选择":
+            g["proxies"] = list(entry_names)
+        elif name == "GLOBAL":
+            g["proxies"] = g["proxies"] + plan["pair_names"]
+        elif name in ("远控工具", "AdBlock", "直连") \
+                or name in CHAIN_GROUPS or g.get("type") != "select":
+            pass
+        elif name == "漏网之鱼":
+            g["proxies"] = ["默认代理"] + regions + [EXIT_AUTO]
+        else:
+            head = [m for m in ["默认代理", "自动选择"]
+                    if m in names]
+            rest = [m for m in g["proxies"]
+                    if m not in head and m not in regions
+                    and m != EXIT_AUTO]
+            g["proxies"] = head + rest + regions + [EXIT_AUTO]
+            if g.get("default-selected") == EXIT_AUTO:
+                g.pop("default-selected", None)
+        ds = g.get("default-selected")
+        if ds is not None and ds not in (g.get("proxies") or []):
+            g.pop("default-selected", None)
+    return region_groups + groups
+
+
+def _align_fallback_singbox(outbounds, entry_names):
+    """sing-box twin of _align_fallback_clash （默认代理 is
+    [链式落地, 自动选择, ...regions] defaulting to 链式落地；
+    no 手动选择 group, no region load subgroup). Leaf outbounds
+    pass through; region groups lead the groups."""
+    region_groups, plan = _chain_region_groups_singbox(entry_names)
+    stale = _region_group_names()
+    outbounds = [o for o in outbounds
+                 if o.get("tag") != "手动选择"
+                 and (o.get("tag") not in stale
+                      or o.get("tag") in CHAIN_GROUPS)]
+    names = {o.get("tag") for o in outbounds}
+    for o in outbounds:
+        if isinstance(o.get("outbounds"), list):
+            o["outbounds"] = [m for m in o["outbounds"]
+                              if m not in stale and m != "手动选择"]
+    regions = plan["select_names"]
+    for o in outbounds:
+        tag = o.get("tag")
+        if not isinstance(o.get("outbounds"), list):
+            continue
+        if tag == "默认代理":
+            o["outbounds"] = [EXIT_AUTO, "自动选择"] + regions
+            o["default"] = EXIT_AUTO
+        elif tag == "自动选择":
+            o["outbounds"] = list(entry_names)
+        elif tag in ("远控工具", "AdBlock", "直连") \
+                or tag in CHAIN_GROUPS or o.get("type") != "selector":
+            pass
+        elif tag == "漏网之鱼":
+            keep = ["直连"] if "直连" in o["outbounds"] else []
+            o["outbounds"] = ["默认代理"] + keep + regions + [EXIT_AUTO]
+        else:
+            head = [m for m in ["默认代理", "自动选择"]
+                    if m in names]
+            rest = [m for m in o["outbounds"]
+                    if m not in head and m not in regions
+                    and m != EXIT_AUTO]
+            o["outbounds"] = head + rest + regions + [EXIT_AUTO]
+            if o.get("default") == EXIT_AUTO:
+                o["default"] = "默认代理"
+        d = o.get("default")
+        if d is not None and d not in (o.get("outbounds") or []):
+            if o.get("outbounds"):
+                o["default"] = o["outbounds"][0]
+            else:
+                o.pop("default", None)
+    gi = next((i for i, o in enumerate(outbounds)
+               if "outbounds" in o), len(outbounds))
+    return outbounds[:gi] + region_groups + outbounds[gi:]
 
 
 def _sb_leaf_fix(o):
@@ -1856,23 +2150,35 @@ def _own_clash_chain(eprox, xprox, origin=None):
         if origin:
             sk = json.loads(_materialize(
                 json.dumps(sk, ensure_ascii=False), origin))
+        en, xn = _dedupe_chain_names(
+            [p.get("name") for p in eprox],
+            [p.get("name") for p in xprox])
+        emap = {p.get("name"): n for p, n in zip(eprox, en)}
         entries, exits = [], []
-        for p in eprox:
+        for p, name in zip(eprox, en):
             p = dict(p)
-            p["name"] = _clash_prefixed_name("入口-", p["name"])
+            p["name"] = name
+            if p.get("dialer-proxy") in emap:
+                p["dialer-proxy"] = emap[p["dialer-proxy"]]
             entries.append(p)
-        for p in xprox:
+        for p, name in zip(xprox, xn):
             p = dict(p)
-            p["name"] = _clash_prefixed_name("出口-", p["name"])
+            p["name"] = name
             p["dialer-proxy"] = ENTRY_AUTO
             exits.append(p)
-        en = [p["name"] for p in entries]
-        xn = [p["name"] for p in exits]
         specials = [x for x in sk.get("proxies") or []
                     if x != "@NODES@"]
         sk["proxies"] = entries + exits + specials
-        for g in sk.get("proxy-groups") or []:
+        groups = sk.get("proxy-groups") or []
+        for g in groups:
             g["proxies"] = _fill_members(g.get("proxies"), en, xn)
+        region_groups, plan = _chain_region_groups_clash(en)
+        _inject_chain_regions_clash(groups, plan)
+        for g in groups:
+            ds = g.get("default-selected")
+            if ds is not None and ds not in (g.get("proxies") or []):
+                g.pop("default-selected", None)
+        sk["proxy-groups"] = region_groups + groups
         return (yaml.safe_dump(sk, allow_unicode=True, sort_keys=False),
                 "text/yaml; charset=utf-8")
     except Exception as e:
@@ -1886,19 +2192,20 @@ def _own_singbox_chain(enodes, xnodes, origin=None):
         if origin:
             sk = json.loads(_materialize(
                 json.dumps(sk, ensure_ascii=False), origin))
+        en, xn = _dedupe_chain_names(
+            [o.get("tag") for o in enodes],
+            [o.get("tag") for o in xnodes])
         entries, exits = [], []
-        for o in enodes:
+        for o, tag in zip(enodes, en):
             o = _sb_leaf_fix(dict(o))
             o.pop("detour", None)
-            o["tag"] = "入口-" + o["tag"]
+            o["tag"] = tag
             entries.append(o)
-        for o in xnodes:
+        for o, tag in zip(xnodes, xn):
             o = _sb_leaf_fix(dict(o))
-            o["tag"] = "出口-" + o["tag"]
+            o["tag"] = tag
             o["detour"] = ENTRY_AUTO
             exits.append(o)
-        en = [o["tag"] for o in entries]
-        xn = [o["tag"] for o in exits]
         out = []
         for o in sk.get("outbounds") or []:
             if o.get("type") == "@nodes@":
@@ -1909,6 +2216,12 @@ def _own_singbox_chain(enodes, xnodes, origin=None):
                 o["outbounds"] = _fill_members(o.get("outbounds"),
                                                en, xn)
             out.append(o)
+        region_groups, plan = _chain_region_groups_singbox(en)
+        _inject_chain_regions_singbox(out, plan)
+        # Region pairs lead, before the first group outbound.
+        _gi = next((i for i, o in enumerate(out)
+                    if "outbounds" in o), len(out))
+        out[_gi:_gi] = region_groups
         sk["outbounds"] = out
         return (json.dumps(sk, ensure_ascii=False, indent=2),
                 "application/json; charset=utf-8")
@@ -1917,84 +2230,29 @@ def _own_singbox_chain(enodes, xnodes, origin=None):
         return None
 
 
-def _chain_glyph_name(name):
-    base = name[2:].lstrip() if name.startswith("♻") else name
-    return "⛓ " + base
-
-
 def _mark_chain_groups_clash(cfg):
-    """Give every group that routes purely through chained exits the
-    chain glyph, so users can tell at a glance which groups are
-    two-hop. A group counts as a chain-exit group when every member
-    is an exit proxy (identified by carrying dialer-proxy). Selectors
-    of groups and the mixed manual group (entries + exits) keep their
-    names; references in group member lists and rule targets are
-    rewritten to match."""
-    exits = {p.get("name") for p in cfg.get("proxies") or []
-             if isinstance(p, dict) and p.get("dialer-proxy")}
+    """Final chain pass (aligned with AngelaMihomo): no group is
+    renamed with a chain glyph any more. 默认代理 keeps 链式落地
+    first, and the health-check override (gstatic, 180s / 200)
+    applies only to the two chain auto subgroups and the region
+    auto subgroups — the 自动选择 pool keeps its skeleton
+    parameters."""
     groups = cfg.get("proxy-groups") or []
-    if not exits or not groups:
-        return cfg
-    existing = {g.get("name") for g in groups if isinstance(g, dict)}
-    ren = {}
+    chain_params = {"url": TEST_URL, "interval": 180, "tolerance": 200,
+                    "lazy": False, "timeout": 5000, "max-failed-times": 3}
     for g in groups:
         if not isinstance(g, dict):
             continue
         name = g.get("name") or ""
-        mem = [m for m in g.get("proxies") or [] if isinstance(m, str)]
-        if (not mem or name.startswith("⛓")
-                or not all(m in exits for m in mem)):
-            continue
-        new = _chain_glyph_name(name)
-        if new not in existing:
-            ren[name] = new
-            g["name"] = new
-            existing.add(new)
-    chain_params = {"url": TEST_URL, "interval": 180, "tolerance": 200,
-                    "lazy": False, "timeout": 5000, "max-failed-times": 3}
-    entries = {p.get("name") for p in cfg.get("proxies") or []
-               if isinstance(p, dict) and not p.get("dialer-proxy")}
-    for g in groups:
-        if not isinstance(g, dict):
-            continue
-        mem = [m for m in g.get("proxies") or [] if isinstance(m, str)]
-        if (g.get("type") in ("url-test", "fallback", "load-balance")
-                and mem and (all(m in exits for m in mem)
-                             or all(m in entries for m in mem))):
+        if (g.get("type") == "url-test"
+                and (name in (ENTRY_AUTO_SUB, EXIT_AUTO_SUB)
+                     or name.endswith("-自动选择"))):
             g.update(chain_params)
-            if all(m in entries for m in mem):
-                # Entry-pool groups check one hop (small jitter):
-                # switch to a clearly faster entry sooner.
-                g["tolerance"] = 200
-            else:
-                # Exit-pool groups (2026-11-25): the 2026-10-29
-                # anti-flap caution (tolerance 100) is superseded
-                # by an AngelaMihomo field test on the official
-                # kernel — a black-hole exit (connects, never
-                # answers) took ~35s to swap out at 20s/100 and
-                # ~21s at 15s/50, traffic recovering ~28s in.
-                g["interval"] = 180
-                g["tolerance"] = 200
-        if g.get("name") == "\u9ed8\u8ba4\u4ee3\u7406" \
-                and EXIT_AUTO in (g.get("proxies") or []):
+        if name == "默认代理" and EXIT_AUTO in (g.get("proxies") or []):
             rest = [m for m in g["proxies"] if m != EXIT_AUTO]
             g["proxies"] = [EXIT_AUTO] + rest
-    if not ren:
-        return cfg
-    for g in groups:
-        if isinstance(g, dict) and g.get("proxies"):
-            g["proxies"] = [ren.get(m, m) for m in g["proxies"]]
-    out_rules = []
-    for r in cfg.get("rules") or []:
-        if isinstance(r, str) and "," in r:
-            parts = r.split(",")
-            idx = -2 if parts[-1].strip() == "no-resolve" else -1
-            if parts[idx].strip() in ren:
-                parts[idx] = ren[parts[idx].strip()]
-                r = ",".join(parts)
-        out_rules.append(r)
-    if out_rules:
-        cfg["rules"] = out_rules
+            if "default-selected" in g:
+                g["default-selected"] = EXIT_AUTO
     return cfg
 
 
@@ -2012,67 +2270,25 @@ def _finish_chain_clash(body):
 
 
 def _mark_chain_groups_singbox(cfg):
-    """sing-box twin of _mark_chain_groups_clash: an outbound group
-    whose members all carry detour (the chained exits) gets the chain
-    glyph; member lists, detours and route targets are rewritten."""
-    exits = {o.get("tag") for o in cfg.get("outbounds") or []
-             if isinstance(o, dict) and o.get("detour")}
-    obs = cfg.get("outbounds") or []
-    if not exits or not obs:
-        return cfg
-    existing = {o.get("tag") for o in obs if isinstance(o, dict)}
-    ren = {}
-    for o in obs:
+    """sing-box twin of _mark_chain_groups_clash: no chain-glyph
+    renaming, 默认代理 keeps 链式落地 first and as its default, and
+    the health-check override (gstatic, 180s / 200) applies only
+    to the two chain auto subgroups and the region auto
+    subgroups."""
+    for o in cfg.get("outbounds") or []:
         if not isinstance(o, dict):
             continue
         tag = o.get("tag") or ""
-        mem = [m for m in o.get("outbounds") or []
-               if isinstance(m, str)]
-        if (not mem or tag.startswith("⛓")
-                or not all(m in exits for m in mem)):
-            continue
-        new = _chain_glyph_name(tag)
-        if new not in existing:
-            ren[tag] = new
-            o["tag"] = new
-            existing.add(new)
-    entries = {o.get("tag") for o in obs
-               if isinstance(o, dict) and not o.get("detour")
-               and "outbounds" not in o}
-    for o in obs:
-        if not isinstance(o, dict):
-            continue
-        mem = [m for m in o.get("outbounds") or [] if isinstance(m, str)]
-        if (o.get("type") == "urltest" and mem
-                and (all(m in exits for m in mem)
-                     or all(m in entries for m in mem))):
-            if all(m in entries for m in mem):
-                o["interval"] = "180s"
-                o["tolerance"] = 200
-            else:
-                # Exit pool: 15s/50, see _mark_chain_groups_clash
-                # (2026-11-25 field test).
-                o["interval"] = "180s"
-                o["tolerance"] = 200
-        if o.get("tag") == "\u9ed8\u8ba4\u4ee3\u7406" \
-                and EXIT_AUTO in (o.get("outbounds") or []):
+        if (o.get("type") == "urltest"
+                and (tag in (ENTRY_AUTO_SUB, EXIT_AUTO_SUB)
+                     or tag.endswith("-自动选择"))):
+            o["url"] = TEST_URL
+            o["interval"] = "180s"
+            o["tolerance"] = 200
+        if tag == "默认代理" and EXIT_AUTO in (o.get("outbounds") or []):
             rest = [m for m in o["outbounds"] if m != EXIT_AUTO]
             o["outbounds"] = [EXIT_AUTO] + rest
-    if not ren:
-        return cfg
-    for o in obs:
-        if not isinstance(o, dict):
-            continue
-        if o.get("outbounds"):
-            o["outbounds"] = [ren.get(m, m) for m in o["outbounds"]]
-        if o.get("detour") in ren:
-            o["detour"] = ren[o["detour"]]
-    route = cfg.get("route") or {}
-    if route.get("final") in ren:
-        route["final"] = ren[route["final"]]
-    for r in route.get("rules") or []:
-        if isinstance(r, dict) and r.get("outbound") in ren:
-            r["outbound"] = ren[r["outbound"]]
+            o["default"] = EXIT_AUTO
     return cfg
 
 
@@ -2102,7 +2318,15 @@ def _merge_singbox_impl(entry_items, exit_items, origin=None,
     xcfg = json.loads(sub_convert("singbox", exit_items, sink,
                                   xhttp_packet))
     STAGE["cur"] = "merge"
-    enodes, xnodes = _nodes(ecfg), _nodes(xcfg)
+    # Chain pools never contain the skeleton's built-in specials
+    # (direct / REJECT / the 🇨🇳 直连 endpoints): as exits they
+    # would break the two-hop lock, as entries they would degrade
+    # the chain to one hop.
+    def _pool(nodes):
+        return [o for o in nodes
+                if o.get("tag") not in ("direct", "REJECT")
+                and not str(o.get("tag") or "").startswith("🇨🇳 直连")]
+    enodes, xnodes = _pool(_nodes(ecfg)), _pool(_nodes(xcfg))
     if not enodes or not xnodes:
         raise ValueError("入口或出口没有可用节点")
     built = _own_singbox_chain(enodes, xnodes, origin)
@@ -2113,9 +2337,14 @@ def _merge_singbox_impl(entry_items, exit_items, origin=None,
     if scripted is not None:
         print("chain target=singbox path=scripted", flush=True)
         return _ech_fix_body(_finish_chain_singbox(scripted[0])), scripted[1]
-    emap = {o["tag"]: "入口-" + o["tag"] for o in enodes}
-    xmap = {o["tag"]: "出口-" + o["tag"] for o in xnodes}
-    out = [o for o in xcfg["outbounds"] if o.get("type") in BUILTIN_TYPES]
+    _en0, _xn0 = _dedupe_chain_names([o["tag"] for o in enodes],
+                                     [o["tag"] for o in xnodes])
+    emap = {o["tag"]: n for o, n in zip(enodes, _en0)}
+    xmap = {o["tag"]: n for o, n in zip(xnodes, _xn0)}
+    out = [o for o in xcfg["outbounds"]
+           if o.get("type") in BUILTIN_TYPES
+           or o.get("tag") == "REJECT"
+           or str(o.get("tag") or "").startswith("🇨🇳 直连")]
     for o in xnodes:
         o = dict(o)
         o["tag"] = xmap[o["tag"]]
@@ -2130,11 +2359,17 @@ def _merge_singbox_impl(entry_items, exit_items, origin=None,
             g = dict(o)
             members = [xmap.get(m, m) for m in g.get("outbounds", [])]
             g["outbounds"] = [m for m in members if m != OLD_AUTO]
+            if g.get("default") in xmap:
+                g["default"] = xmap[g["default"]]
             out.append(g)
+    # Every selector offers the chain landing group as a choice
+    # (默认代理 is then moved to it first by the mark pass);
+    # AdBlock / 远控工具 / 直连 keep their special-purpose shape.
     for g in out:
-        if g.get("type") in GROUP_TYPES and g.get("tag") in ("🔰 节点选择", "GLOBAL"):
-            rest = [m for m in g["outbounds"] if m != EXIT_AUTO]
-            g["outbounds"] = [EXIT_AUTO] + rest
+        if (g.get("type") == "selector"
+                and g.get("tag") not in ("AdBlock", "远控工具", "直连")
+                and EXIT_AUTO not in g["outbounds"]):
+            g["outbounds"].append(EXIT_AUTO)
     # Chain failover tuning (2026-10-29): detection interval
     # tightened 3m -> 1m (a dead node used to stay selected for
     # minutes — field report: selected exit showed Timeout while
@@ -2162,7 +2397,7 @@ def _merge_singbox_impl(entry_items, exit_items, origin=None,
                 "interrupt_exist_connections": False})
     out.append({"type": "urltest", "tag": EXIT_AUTO_SUB,
                 "outbounds": _xn, **urltest})
-    xcfg["outbounds"] = out
+    xcfg["outbounds"] = _align_fallback_singbox(out, _en)
     # Leak prevention: overseas DNS is dialed through the main
     # selector, never straight out; CN DNS keeps its DIRECT detour
     # from the skeleton. (The detour target is the selector that
@@ -2249,14 +2484,16 @@ def _clashbase_chain(eprox, xprox):
         return None
     base_proxies = []
     entry_keys, exit_keys = set(), set()
-    for p in eprox:
+    _en, _xn = _dedupe_chain_names([p.get("name") for p in eprox],
+                                   [p.get("name") for p in xprox])
+    for p, name in zip(eprox, _en):
         p = dict(p)
-        p["name"] = "入口-" + p["name"]
+        p["name"] = name
         entry_keys.add((p.get("server"), p.get("port")))
         base_proxies.append(p)
-    for p in xprox:
+    for p, name in zip(xprox, _xn):
         p = dict(p)
-        p["name"] = "出口-" + p["name"]
+        p["name"] = name
         exit_keys.add((p.get("server"), p.get("port")))
         base_proxies.append(p)
     node = next((c for c in NODE_CANDIDATES
@@ -2292,7 +2529,7 @@ def _clashbase_chain(eprox, xprox):
             exit_names.append(p["name"])
         elif key in entry_keys:
             entry_names.append(p["name"])
-        elif p.get("server") or str(p.get("name") or "").startswith("出口-"):
+        elif p.get("server"):
             # Fail closed, mirroring the sing-box overlay path: a
             # proxy the re-apply cannot classify must never ship
             # without its chain stamp — an exit whose server/port
@@ -2344,7 +2581,7 @@ def _clashbase_chain(eprox, xprox):
         return None
     _entry_set = set(entry_names)
     for _g in _groups:
-        if _g.get("name") in (ENTRY_AUTO, "手动选择"):
+        if _g.get("name") in (ENTRY_AUTO, ENTRY_AUTO_SUB, "手动选择"):
             continue
         _mem = _g.get("proxies")
         if isinstance(_mem, list):
@@ -2470,6 +2707,8 @@ def _clashbase_chain(eprox, xprox):
             return _rule
         out["rules"] = [_retarget_exit(r) for r in out.get("rules") or []]
         out["proxy-groups"] = _groups
+    out["proxy-groups"] = _align_fallback_clash(
+        out.get("proxy-groups") or [], entry_names)
     import yaml
     return (yaml.safe_dump(out, allow_unicode=True, sort_keys=False),
             "text/yaml; charset=utf-8")
@@ -2619,8 +2858,10 @@ def _merge_clash_impl(entry_items, exit_items, origin=None,
     if scripted is not None:
         print("chain target=clash path=scripted", flush=True)
         return (_finish_chain_clash(scripted[0]), scripted[1])
-    emap = {p["name"]: "入口-" + p["name"] for p in eprox}
-    xmap = {p["name"]: "出口-" + p["name"] for p in xprox}
+    _en0, _xn0 = _dedupe_chain_names([p["name"] for p in eprox],
+                                     [p["name"] for p in xprox])
+    emap = {p["name"]: n for p, n in zip(eprox, _en0)}
+    xmap = {p["name"]: n for p, n in zip(xprox, _xn0)}
     newprox = []
     for p in eprox:
         p = dict(p)
@@ -2638,10 +2879,17 @@ def _merge_clash_impl(entry_items, exit_items, origin=None,
         g = dict(g)
         members = [xmap.get(m, m) for m in g.get("proxies") or []]
         g["proxies"] = [m for m in members if m != OLD_AUTO]
+        if g.get("default-selected") in xmap:
+            g["default-selected"] = xmap[g["default-selected"]]
         groups.append(g)
-    if groups:
-        rest = [m for m in groups[0]["proxies"] if m != EXIT_AUTO]
-        groups[0]["proxies"] = [EXIT_AUTO] + rest
+    # Every selector offers the chain landing group as a choice
+    # (默认代理 is then moved to it first by the mark pass);
+    # AdBlock / 远控工具 / 直连 keep their special-purpose shape.
+    for g in groups:
+        if (g.get("type") == "select"
+                and g.get("name") not in ("AdBlock", "远控工具", "直连")
+                and EXIT_AUTO not in g["proxies"]):
+            g["proxies"].append(EXIT_AUTO)
     # Chain failover tuning (2026-10-29): 60s interval and lazy
     # off so dead nodes are found within a minute, but tolerance
     # stays 100ms and per-node timeout 5000ms — two-hop checks
@@ -2666,6 +2914,7 @@ def _merge_clash_impl(entry_items, exit_items, origin=None,
                    "proxies": [EXIT_AUTO_SUB] + _xn})
     groups.append({"name": EXIT_AUTO_SUB, "proxies": _xn,
                    "hidden": True, **urltest})
+    groups = _align_fallback_clash(groups, _en)
     # Fail closed on every group this path ships: a group whose
     # members empty at runtime must never fall back to the core's
     # COMPATIBLE (=DIRECT) default (T573 V3).
@@ -3242,7 +3491,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.23 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.24 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3479,7 +3728,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.23";
+  var CURVER="1.3.24";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
