@@ -7,8 +7,10 @@
 // proxy objects on stdin, the assembled config on stdout.
 "use strict";
 
-const ENTRY_AUTO = "⛓ 入口优选";
-const EXIT_AUTO = "⛓ 出口优选";
+const ENTRY_AUTO = "链式入口";
+const EXIT_AUTO = "链式落地";
+const ENTRY_AUTO_SUB = "链式入口-自动选择";
+const EXIT_AUTO_SUB = "链式落地-自动选择";
 
 const TEST_URL = "https://www.gstatic.com/generate_204";
 const AUTO_GROUP = "自动测速";
@@ -602,16 +604,18 @@ function assembleSurge(entries, exits) {
   const all = [...en, ...xn];
   lines.push("", "[Proxy Group]");
   if (entries) {
-    lines.push(`${ENTRY_AUTO} = url-test, ${en.join(", ")}, ` +
-      `url=${TEST_URL}, interval=20, tolerance=50`);
-    lines.push(`${EXIT_AUTO} = url-test, ${xn.join(", ")}, ` +
-      `url=${TEST_URL}, interval=15, tolerance=50`);
+    lines.push(`${ENTRY_AUTO_SUB} = url-test, ${en.join(", ")}, ` +
+      `url=${TEST_URL}, interval=180, tolerance=200`);
+    lines.push(`${ENTRY_AUTO} = select, ${ENTRY_AUTO_SUB}, ${en.join(", ")}`);
+    lines.push(`${EXIT_AUTO_SUB} = url-test, ${xn.join(", ")}, ` +
+      `url=${TEST_URL}, interval=180, tolerance=200`);
+    lines.push(`${EXIT_AUTO} = select, ${EXIT_AUTO_SUB}, ${xn.join(", ")}`);
   }
   lines.push("Proxy = select, " +
     (entries ? `${EXIT_AUTO}, ` : "") +
-    `${AUTO_GROUP}, ${all.join(", ")}, DIRECT`);
+    `${AUTO_GROUP}, ${all.join(", ")}`);
   lines.push(`${AUTO_GROUP} = url-test, ${xn.join(", ")}, ` +
-    `url=${TEST_URL}, interval=15, tolerance=50`);
+    `url=${TEST_URL}, interval=180, tolerance=200`);
   lines.push("", "[Rule]");
   for (const [cidr] of PRIVATE_RULES) {
     lines.push(`IP-CIDR,${cidr},DIRECT,no-resolve`);
@@ -641,16 +645,18 @@ function assembleLoon(entries, exits) {
   }
   lines.push("", "[Proxy Group]");
   if (entries) {
-    lines.push(`${ENTRY_AUTO} = url-test,${en.join(",")},` +
-      `url=${TEST_URL},interval=20,tolerance=50`);
-    lines.push(`${EXIT_AUTO} = url-test,${xn.join(",")},` +
-      `url=${TEST_URL},interval=15,tolerance=50`);
+    lines.push(`${ENTRY_AUTO_SUB} = url-test,${en.join(",")},` +
+      `url=${TEST_URL},interval=180,tolerance=200`);
+    lines.push(`${ENTRY_AUTO} = select,${ENTRY_AUTO_SUB},${en.join(",")}`);
+    lines.push(`${EXIT_AUTO_SUB} = url-test,${xn.join(",")},` +
+      `url=${TEST_URL},interval=180,tolerance=200`);
+    lines.push(`${EXIT_AUTO} = select,${EXIT_AUTO_SUB},${xn.join(",")}`);
   }
   lines.push("Proxy = select," +
     (entries ? `${CHAIN_GROUP},${EXIT_AUTO},` : "") +
-    `${AUTO_GROUP},${all.join(",")},DIRECT`);
+    `${AUTO_GROUP},${all.join(",")}`);
   lines.push(`${AUTO_GROUP} = url-test,${xn.join(",")},` +
-    `url=${TEST_URL},interval=15,tolerance=50`);
+    `url=${TEST_URL},interval=180,tolerance=200`);
   lines.push("", "[Rule]");
   for (const [cidr] of PRIVATE_RULES) {
     lines.push(`IP-CIDR,${cidr},DIRECT,no-resolve`);
@@ -676,16 +682,18 @@ function assembleQuanx(entries, exits) {
   const all = [...en, ...xn];
   lines.push("", "[policy]");
   if (entries) {
-    lines.push(`url-latency-benchmark=${ENTRY_AUTO}, ${en.join(", ")}, ` +
-      "check-interval=20, tolerance=50");
-    lines.push(`url-latency-benchmark=${EXIT_AUTO}, ${xn.join(", ")}, ` +
-      "check-interval=15, tolerance=50");
+    lines.push(`url-latency-benchmark=${ENTRY_AUTO_SUB}, ${en.join(", ")}, ` +
+      "check-interval=180, tolerance=200");
+    lines.push(`static=${ENTRY_AUTO}, ${ENTRY_AUTO_SUB}, ${en.join(", ")}`);
+    lines.push(`url-latency-benchmark=${EXIT_AUTO_SUB}, ${xn.join(", ")}, ` +
+      "check-interval=180, tolerance=200");
+    lines.push(`static=${EXIT_AUTO}, ${EXIT_AUTO_SUB}, ${xn.join(", ")}`);
   }
   lines.push("static=Proxy, " +
     (entries ? `${EXIT_AUTO}, ` : "") +
-    `${AUTO_GROUP}, ${all.join(", ")}, direct`);
+    `${AUTO_GROUP}, ${all.join(", ")}`);
   lines.push(`url-latency-benchmark=${AUTO_GROUP}, ${xn.join(", ")}, ` +
-    "check-interval=15, tolerance=50");
+    "check-interval=180, tolerance=200");
   lines.push("", "[filter_local]");
   for (const [cidr] of PRIVATE_RULES) {
     lines.push(`ip-cidr, ${cidr}, direct`);

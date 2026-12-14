@@ -1114,13 +1114,13 @@ def _build_config_impl(target, items, sink=None,
         # none): drop both tier outbounds, strip references, and
         # repair selector defaults that pointed at a tier.
         out = [o for o in out
-               if o.get("tag") not in (ENTRY_AUTO, EXIT_AUTO)]
+               if o.get("tag") not in CHAIN_GROUPS]
         for g in out:
             if isinstance(g.get("outbounds"), list):
                 g["outbounds"] = [
                     m for m in g["outbounds"]
-                    if m not in (ENTRY_AUTO, EXIT_AUTO)]
-            if (g.get("default") in (ENTRY_AUTO, EXIT_AUTO)
+                    if m not in CHAIN_GROUPS]
+            if (g.get("default") in CHAIN_GROUPS
                     and g.get("outbounds")):
                 g["default"] = g["outbounds"][0]
         plan = _region_plan(tags)
@@ -1186,13 +1186,13 @@ def _build_config_impl(target, items, sink=None,
     cfg["proxies"] = proxies + specials
     groups = []
     for g in cfg.get("proxy-groups") or []:
-        if g.get("name") in (ENTRY_AUTO, EXIT_AUTO):
+        if g.get("name") in CHAIN_GROUPS:
             continue
         g["proxies"] = _fill_members(g.get("proxies"), [], names)
         if isinstance(g.get("proxies"), list):
             g["proxies"] = [
                 m for m in g["proxies"]
-                if m not in (ENTRY_AUTO, EXIT_AUTO)]
+                if m not in CHAIN_GROUPS]
         groups.append(g)
     plan = _region_plan(names)
     region_groups = []
@@ -1258,8 +1258,11 @@ def sub_convert(target, items, sink=None, xhttp_packet=False):
 
 
 # ------------------------------------------------------------------- merge
-ENTRY_AUTO = "⛓ 入口优选"
-EXIT_AUTO = "⛓ 出口优选"
+ENTRY_AUTO = "链式入口"
+EXIT_AUTO = "链式落地"
+ENTRY_AUTO_SUB = "链式入口-自动选择"
+EXIT_AUTO_SUB = "链式落地-自动选择"
+CHAIN_GROUPS = (ENTRY_AUTO, EXIT_AUTO, ENTRY_AUTO_SUB, EXIT_AUTO_SUB)
 PUBDNS_DOMAINS = [
     "dns.google", "cloudflare-dns.com", "dns.cloudflare.com",
     "one.one.one.one", "doh.pub", "dns.alidns.com", "dns.quad9.net",
@@ -1423,10 +1426,15 @@ def _overlay_chain(enodes, xnodes):
     if exit_seen < len(exit_keys) or not entry_tags:
         print("singbox overlay: chain re-apply incomplete", flush=True)
         return None
-    out.setdefault("outbounds", []).append({
-        "type": "urltest", "tag": ENTRY_AUTO, "outbounds": entry_tags,
-        "url": TEST_URL, "interval": "1m", "tolerance": 100,
-        "interrupt_exist_connections": False})
+    out.setdefault("outbounds", []).extend([
+        {"type": "selector", "tag": ENTRY_AUTO,
+         "outbounds": [ENTRY_AUTO_SUB] + list(entry_tags),
+         "default": ENTRY_AUTO_SUB,
+         "interrupt_exist_connections": False},
+        {"type": "urltest", "tag": ENTRY_AUTO_SUB,
+         "outbounds": entry_tags, "url": TEST_URL,
+         "interval": "180s", "tolerance": 200,
+         "interrupt_exist_connections": False}])
     for ib in out.get("inbounds") or []:
         for f in ("sniff", "sniff_override_destination", "sniff_timeout",
                   "domain_strategy"):
@@ -1496,8 +1504,8 @@ def _overlay_chain(enodes, xnodes):
                 _found |= _sb_leaves(_m, _seen)
         return _found
 
-    _keep = {_main_tag, ENTRY_AUTO, "手动选择", "自动选择",
-             EXIT_AUTO}
+    _keep = {_main_tag, ENTRY_AUTO, ENTRY_AUTO_SUB, "手动选择",
+             "自动选择", EXIT_AUTO, EXIT_AUTO_SUB}
     _region = set()
     for _t in list(_live):
         if _t in _keep:
@@ -1514,10 +1522,14 @@ def _overlay_chain(enodes, xnodes):
             return _main_tag
         return _name
 
-    _exit_group = {"type": "urltest", "tag": EXIT_AUTO,
-                   "outbounds": list(exit_tags), "url": TEST_URL,
-                   "interval": "15s", "tolerance": 50,
+    _exit_group = {"type": "selector", "tag": EXIT_AUTO,
+                   "outbounds": [EXIT_AUTO_SUB] + list(exit_tags),
+                   "default": EXIT_AUTO_SUB,
                    "interrupt_exist_connections": False}
+    _exit_sub = {"type": "urltest", "tag": EXIT_AUTO_SUB,
+                 "outbounds": list(exit_tags), "url": TEST_URL,
+                 "interval": "180s", "tolerance": 200,
+                 "interrupt_exist_connections": False}
     for _t, _g in _live.items():
         if _t in _region:
             continue
@@ -1552,11 +1564,13 @@ def _overlay_chain(enodes, xnodes):
     for _srv in (out.get("dns") or {}).get("servers") or []:
         if _srv.get("detour") in _gone:
             _srv["detour"] = _sb_retarget(_srv.get("detour"))
-    _final_obs = [_exit_group]
+    _final_obs = [_exit_group, _exit_sub]
     if ENTRY_AUTO in _live:
         _final_obs.append(_live[ENTRY_AUTO])
+    if ENTRY_AUTO_SUB in _live:
+        _final_obs.append(_live[ENTRY_AUTO_SUB])
     for _o in _obs:
-        if _o.get("tag") in _gone or _o.get("tag") == ENTRY_AUTO:
+        if _o.get("tag") in _gone or _o.get("tag") in (ENTRY_AUTO, ENTRY_AUTO_SUB):
             continue
         if _o.get("detour") in _gone:
             _o["detour"] = _sb_retarget(_o.get("detour"))
@@ -1780,14 +1794,20 @@ def _manifest_dsts():
 
 
 def _fill_members(mem, entry_names, exit_names):
-    if (isinstance(mem, list) and len(mem) == 1
-            and mem[0] in _MEMBER_TOKENS):
-        if mem[0] == "@ENTRIES@":
-            return list(entry_names)
-        if mem[0] == "@EXITS@":
-            return list(exit_names)
-        return list(entry_names) + list(exit_names)
-    return mem
+    if not isinstance(mem, list):
+        return mem
+    out = []
+    for m in mem:
+        if m == "@ENTRIES@":
+            out.extend(entry_names)
+        elif m == "@EXITS@":
+            out.extend(exit_names)
+        elif m in _MEMBER_TOKENS:
+            out.extend(entry_names)
+            out.extend(exit_names)
+        else:
+            out.append(m)
+    return out
 
 
 def _clash_prefixed_name(prefix, name):
@@ -1930,7 +1950,7 @@ def _mark_chain_groups_clash(cfg):
             ren[name] = new
             g["name"] = new
             existing.add(new)
-    chain_params = {"url": TEST_URL, "interval": 20, "tolerance": 100,
+    chain_params = {"url": TEST_URL, "interval": 180, "tolerance": 200,
                     "lazy": False, "timeout": 5000, "max-failed-times": 3}
     entries = {p.get("name") for p in cfg.get("proxies") or []
                if isinstance(p, dict) and not p.get("dialer-proxy")}
@@ -1945,7 +1965,7 @@ def _mark_chain_groups_clash(cfg):
             if all(m in entries for m in mem):
                 # Entry-pool groups check one hop (small jitter):
                 # switch to a clearly faster entry sooner.
-                g["tolerance"] = 50
+                g["tolerance"] = 200
             else:
                 # Exit-pool groups (2026-11-25): the 2026-10-29
                 # anti-flap caution (tolerance 100) is superseded
@@ -1953,8 +1973,8 @@ def _mark_chain_groups_clash(cfg):
                 # kernel — a black-hole exit (connects, never
                 # answers) took ~35s to swap out at 20s/100 and
                 # ~21s at 15s/50, traffic recovering ~28s in.
-                g["interval"] = 15
-                g["tolerance"] = 50
+                g["interval"] = 180
+                g["tolerance"] = 200
         if g.get("name") == "\u9ed8\u8ba4\u4ee3\u7406" \
                 and EXIT_AUTO in (g.get("proxies") or []):
             rest = [m for m in g["proxies"] if m != EXIT_AUTO]
@@ -2027,13 +2047,13 @@ def _mark_chain_groups_singbox(cfg):
                 and (all(m in exits for m in mem)
                      or all(m in entries for m in mem))):
             if all(m in entries for m in mem):
-                o["interval"] = "20s"
-                o["tolerance"] = 50
+                o["interval"] = "180s"
+                o["tolerance"] = 200
             else:
                 # Exit pool: 15s/50, see _mark_chain_groups_clash
                 # (2026-11-25 field test).
-                o["interval"] = "15s"
-                o["tolerance"] = 50
+                o["interval"] = "180s"
+                o["tolerance"] = 200
         if o.get("tag") == "\u9ed8\u8ba4\u4ee3\u7406" \
                 and EXIT_AUTO in (o.get("outbounds") or []):
             rest = [m for m in o["outbounds"] if m != EXIT_AUTO]
@@ -2127,12 +2147,21 @@ def _merge_singbox_impl(entry_items, exit_items, origin=None,
     # ENTRY tier's tolerance tightened to 50 — entry checks are
     # one-hop with small jitter, so the anti-flap argument for
     # 100 does not apply there; the exit tier keeps 100.
-    urltest = {"url": TEST_URL, "interval": "15s", "tolerance": 50}
-    out.append({"type": "urltest", "tag": ENTRY_AUTO,
-                "outbounds": [emap[o["tag"]] for o in enodes],
-                **{**urltest, "interval": "20s", "tolerance": 50}})
-    out.append({"type": "urltest", "tag": EXIT_AUTO,
-                "outbounds": [xmap[o["tag"]] for o in xnodes], **urltest})
+    urltest = {"url": TEST_URL, "interval": "180s", "tolerance": 200}
+    _en = [emap[o["tag"]] for o in enodes]
+    _xn = [xmap[o["tag"]] for o in xnodes]
+    out.append({"type": "selector", "tag": ENTRY_AUTO,
+                "outbounds": [ENTRY_AUTO_SUB] + _en,
+                "default": ENTRY_AUTO_SUB,
+                "interrupt_exist_connections": False})
+    out.append({"type": "urltest", "tag": ENTRY_AUTO_SUB,
+                "outbounds": _en, **urltest})
+    out.append({"type": "selector", "tag": EXIT_AUTO,
+                "outbounds": [EXIT_AUTO_SUB] + _xn,
+                "default": EXIT_AUTO_SUB,
+                "interrupt_exist_connections": False})
+    out.append({"type": "urltest", "tag": EXIT_AUTO_SUB,
+                "outbounds": _xn, **urltest})
     xcfg["outbounds"] = out
     # Leak prevention: overseas DNS is dialed through the main
     # selector, never straight out; CN DNS keeps its DIRECT detour
@@ -2277,9 +2306,12 @@ def _clashbase_chain(eprox, xprox):
         print("clash base chain: entry/exit re-apply failed", flush=True)
         return None
     groups = out.setdefault("proxy-groups", [])
-    groups.append({"name": ENTRY_AUTO, "type": "url-test",
-                    "url": TEST_URL, "interval": 20, "tolerance": 50, "lazy": False, "timeout": 5000, "max-failed-times": 3,
-                    "empty-fallback": "REJECT",
+    groups.append({"name": ENTRY_AUTO, "type": "select",
+                    "empty-fallback": "REJECT", "hidden": True,
+                    "proxies": [ENTRY_AUTO_SUB] + list(entry_names)})
+    groups.append({"name": ENTRY_AUTO_SUB, "type": "url-test",
+                    "url": TEST_URL, "interval": 180, "tolerance": 200, "lazy": False, "timeout": 5000, "max-failed-times": 3,
+                    "empty-fallback": "REJECT", "hidden": True,
                     "proxies": entry_names})
     # BACKEND-ADAPTED (2026-10-25): the base DNS baseline bootstraps
     # node-hostname resolution over DoT (tls://223.5.5.5, TCP 853).
@@ -2350,14 +2382,18 @@ def _clashbase_chain(eprox, xprox):
                 return ",".join(_p)
             return _rule
         out["rules"] = [_retarget(r) for r in out.get("rules") or []]
-    _groups.insert(0, {"name": EXIT_AUTO, "type": "url-test",
-                       "url": TEST_URL, "interval": 20,
-                       "tolerance": 100,
+    _groups.insert(0, {"name": EXIT_AUTO_SUB, "type": "url-test",
+                       "url": TEST_URL, "interval": 180,
+                       "tolerance": 200,
                        "lazy": False,
                        "timeout": 5000,
                        "max-failed-times": 3,
                        "empty-fallback": "REJECT",
+                       "hidden": True,
                        "proxies": list(exit_names)})
+    _groups.insert(0, {"name": EXIT_AUTO, "type": "select",
+                       "empty-fallback": "REJECT",
+                       "proxies": [EXIT_AUTO_SUB] + list(exit_names)})
     _entry_group = _by_name.get(ENTRY_AUTO)
     if _entry_group is not None and _entry_group in _groups:
         _groups.remove(_entry_group)
@@ -2365,7 +2401,7 @@ def _clashbase_chain(eprox, xprox):
     _main = _by_name[_main_name]
     _mem = [m for m in (_main.get("proxies") or [])
             if m not in (EXIT_AUTO, ENTRY_AUTO)]
-    _main["proxies"] = [EXIT_AUTO, ENTRY_AUTO] + _mem
+    _main["proxies"] = [EXIT_AUTO] + _mem
     out["proxy-groups"] = _groups
     # BACKEND-ADAPTED (2026-10-25): region groups whose reachable leaf
     # nodes are all exits duplicate the exit select group (the user
@@ -2393,8 +2429,9 @@ def _clashbase_chain(eprox, xprox):
                 _found |= _leaves(_m, _seen)
         return _found
 
-    _keep = {_main_name, ENTRY_AUTO, "手动选择", "自动选择",
-             "负载均衡", "故障转移", EXIT_AUTO}
+    _keep = {_main_name, ENTRY_AUTO, ENTRY_AUTO_SUB, "手动选择",
+             "自动选择", "负载均衡", "故障转移", EXIT_AUTO,
+             EXIT_AUTO_SUB}
     _region = set()
     for _g in list(_groups):
         _nm = _g.get("name")
@@ -2611,17 +2648,24 @@ def _merge_clash_impl(entry_items, exit_items, origin=None,
     # jitter too much for tighter switching (client-side logs,
     # AngelaMihomo chain fix, same day). Forced recheck after
     # 3 failures.
-    urltest = {"type": "url-test", "url": TEST_URL, "interval": 20,
-               "tolerance": 100,
+    urltest = {"type": "url-test", "url": TEST_URL, "interval": 180,
+               "tolerance": 200,
                "lazy": False,
                "timeout": 5000,
                "max-failed-times": 3,
                "empty-fallback": "REJECT"}
-    groups.append({"name": ENTRY_AUTO,
-                   "proxies": [emap[p["name"]] for p in eprox],
-                   **{**urltest, "interval": 60}})
-    groups.append({"name": EXIT_AUTO,
-                   "proxies": [xmap[p["name"]] for p in xprox], **urltest})
+    _en = [emap[p["name"]] for p in eprox]
+    _xn = [xmap[p["name"]] for p in xprox]
+    groups.append({"name": ENTRY_AUTO, "type": "select",
+                   "empty-fallback": "REJECT", "hidden": True,
+                   "proxies": [ENTRY_AUTO_SUB] + _en})
+    groups.append({"name": ENTRY_AUTO_SUB, "proxies": _en,
+                   "hidden": True, **urltest})
+    groups.append({"name": EXIT_AUTO, "type": "select",
+                   "empty-fallback": "REJECT",
+                   "proxies": [EXIT_AUTO_SUB] + _xn})
+    groups.append({"name": EXIT_AUTO_SUB, "proxies": _xn,
+                   "hidden": True, **urltest})
     # Fail closed on every group this path ships: a group whose
     # members empty at runtime must never fall back to the core's
     # COMPATIBLE (=DIRECT) default (T573 V3).
@@ -3198,7 +3242,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.22 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.23 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3435,7 +3479,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.22";
+  var CURVER="1.3.23";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
