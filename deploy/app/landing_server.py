@@ -23,6 +23,7 @@ import os
 import re
 import secrets
 import threading
+import time
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -468,11 +469,31 @@ def _classify_text(text, depth=0):
     return [n for n in (parse_uri(l) for l in text.splitlines()) if n]
 
 
+# Subscription fetches are capped and briefly cached: a client
+# polling its subscription must not amplify into repeated outbound
+# requests against the source, and an oversized response must not
+# be read whole into memory.
+_FETCH_MAX_BYTES = 8 * 1024 * 1024
+_FETCH_CACHE = {}
+_FETCH_CACHE_S = 60
+
+
 def _fetch(url, ua):
+    key = (ua, url)
+    hit = _FETCH_CACHE.get(key)
+    if hit and time.time() - hit[0] < _FETCH_CACHE_S:
+        return hit[1]
     req = urllib.request.Request(url, headers={"User-Agent": ua})
     with urllib.request.urlopen(req, timeout=20) as r:
-        return (r.read().decode("utf-8", "replace"),
-                r.headers.get("subscription-userinfo"))
+        body = r.read(_FETCH_MAX_BYTES + 1)
+        if len(body) > _FETCH_MAX_BYTES:
+            raise ValueError("response too large")
+        value = (body.decode("utf-8", "replace"),
+                 r.headers.get("subscription-userinfo"))
+    if len(_FETCH_CACHE) > 200:
+        _FETCH_CACHE.clear()
+    _FETCH_CACHE[key] = (time.time(), value)
+    return value
 
 
 def _fetch_nodes(url, sink=None):
@@ -483,7 +504,7 @@ def _nodes_from_url(url, depth, sink=None):
     # Aggregators serve different renditions per UA: a Mihomo client UA
     # gets the full Clash YAML (incl. ECH options); a browser UA gets a
     # reduced format. Try the client UA first, browser UA as fallback.
-    for ua in ("clash-verge/2.2.3", "clash-verge/2.2.3",
+    for ua in ("clash-verge/2.2.3",
                "sing-box/1.15.0", BROWSER_UA):
         try:
             text, ui = _fetch(url, ua)
@@ -499,7 +520,7 @@ def _nodes_from_url(url, depth, sink=None):
 
 def gather(items, sink=None):
     nodes, seen = [], {}
-    for item in items.split("|"):
+    for item in items.split("|")[:50]:
         item = item.strip()
         if not item:
             continue
@@ -3174,7 +3195,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.20 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.21 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3411,7 +3432,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.20";
+  var CURVER="1.3.21";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
