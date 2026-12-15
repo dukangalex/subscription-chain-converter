@@ -331,7 +331,7 @@ Directory layout (example `/opt/subconv/`):
 ├── landing_server.py        # page service (generation, short links, rule delivery)
 ├── skeleton_clash.json      # own skeleton
 ├── skeleton_singbox.json
-├── rules_manifest.json      # rule manifest (76 items scale)
+├── rules_manifest.json      # rule manifest (82 items)
 ├── refresh_rules.py         # rule refresh
 ├── rules_files/             # mirror (clash/ singbox/ subdirectories)
 ├── rules_status.json        # refresh status (generated at runtime)
@@ -799,7 +799,7 @@ xhttp `max-receive-buffer-per-stream` 等新字段转换不丢失。文中所有
 ├── landing_server.py        # 页面服务（含生成、短链、规则下发）
 ├── skeleton_clash.json      # 自有骨架
 ├── skeleton_singbox.json
-├── rules_manifest.json      # 规则清单（76 条量级）
+├── rules_manifest.json      # 规则清单（82 条）
 ├── refresh_rules.py         # 规则刷新
 ├── rules_files/             # 镜像（clash/ singbox/ 子目录）
 ├── rules_status.json        # 刷新状态（运行时生成）
