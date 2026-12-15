@@ -2795,6 +2795,22 @@ def _sb_leaf_fix(o):
     return o
 
 
+def _masque_chain_exit(p):
+    """Chain-exit MASQUE defaults to network: h2.
+
+    QUIC mode needs the entry hop to forward UDP to the WARP
+    endpoint; many entries cannot (Vision blocks UDP/443, XUDP
+    datagram limits close the QUIC transport) and the tunnel
+    dies with "use of closed network connection". CONNECT-IP
+    over HTTP/2 rides TCP through the entry instead. An
+    explicit network choice is respected; plain conversion
+    keeps the QUIC default.
+    """
+    if str(p.get("type") or "").lower() == "masque" \
+            and not p.get("network"):
+        p["network"] = "h2"
+    return p
+
 def _own_clash_chain(eprox, xprox, origin=None):
     try:
         import yaml
@@ -2817,7 +2833,7 @@ def _own_clash_chain(eprox, xprox, origin=None):
             p = dict(p)
             p["name"] = name
             p["dialer-proxy"] = ENTRY_AUTO
-            exits.append(p)
+            exits.append(_masque_chain_exit(p))
         specials = [x for x in sk.get("proxies") or []
                     if x != "@NODES@"]
         sk["proxies"] = entries + exits + specials
@@ -3195,6 +3211,7 @@ def _clashbase_chain(eprox, xprox):
         key = (p.get("server"), p.get("port"))
         if key in exit_keys:
             p["dialer-proxy"] = ENTRY_AUTO
+            _masque_chain_exit(p)
             exit_seen += 1
             exit_names.append(p["name"])
         elif key in entry_keys:
@@ -3554,7 +3571,7 @@ def _merge_clash_impl(entry_items, exit_items, origin=None,
         p = dict(p)
         p["name"] = xmap[p["name"]]
         p["dialer-proxy"] = ENTRY_AUTO
-        newprox.append(p)
+        newprox.append(_masque_chain_exit(p))
     groups = []
     for g in xy.get("proxy-groups") or []:
         if g.get("name") == OLD_AUTO:
@@ -4175,7 +4192,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.29 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.30 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -4412,7 +4429,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.29";
+  var CURVER="1.3.30";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
