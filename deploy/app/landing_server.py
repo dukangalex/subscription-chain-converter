@@ -1854,13 +1854,15 @@ def _fill_members(mem, entry_names, exit_names):
 
 
 def _dedupe_chain_names(entry_names, exit_names):
-    """Original node names, no 入口-/出口- prefix (aligned with
-    AngelaMihomo: entry nodes keep their names). Cross-pool
+    """Entry nodes keep their original names; exit nodes carry
+    the chain marker "⛓/ " (AngelaMihomo profile_chain_overlay
+    provider prefix, user directive 2026-12-14). Cross-pool
     collisions are resolved by suffixing the later name with
-    " (2)", " (3)", ... — entries are taken first, so an exit
-    colliding with an entry is the one renamed. Group and reserved
-    names are avoided the same way, so no node can shadow a group.
-    Returns (entry_names, exit_names) aligned with the inputs."""
+    " (2)", " (3)", ... after the marker — entries are taken
+    first. Group and reserved names are avoided the same way, so
+    no node can shadow a group. Every caller is a chain build;
+    plain builds never call this. Returns (entry_names,
+    exit_names) aligned with the inputs."""
     used = set(RESERVED_NAMES) | set(CHAIN_GROUPS) | {
         "direct", "Proxy", "自动测速", "⛓ 链式代理"}
 
@@ -1874,8 +1876,12 @@ def _dedupe_chain_names(entry_names, exit_names):
         used.add(name)
         return name
 
+    def mark(raw):
+        base = str(raw or "").strip() or "节点"
+        return base if base.startswith("⛓/ ") else "⛓/ " + base
+
     return ([claim(n) for n in entry_names],
-            [claim(n) for n in exit_names])
+            [claim(mark(n)) for n in exit_names])
 
 
 def _default_group_first(groups, key):
@@ -3500,7 +3506,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.26 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.27 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3737,7 +3743,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.26";
+  var CURVER="1.3.27";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}

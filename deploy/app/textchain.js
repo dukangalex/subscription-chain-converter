@@ -355,11 +355,12 @@ function regionPlan(names) {
   };
 }
 
-// Node names keep their original form (no 入口-/出口- prefix,
-// aligned with AngelaMihomo). Names are judged after txtName
-// cleaning: entries claim first, a colliding exit (or a name
-// shadowing a group / reserved name) gains a " (2)", " (3)", ...
-// suffix.
+// Entry names keep their original form; exit names carry the
+// chain marker "⛓/ " (AngelaMihomo overlay prefix, 2026-12-14).
+// Plain builds (entryPairs null) stay unmarked. Names are judged
+// after txtName cleaning: entries claim first, a colliding exit
+// (or a name shadowing a group / reserved name) gains a " (2)",
+// " (3)", ... suffix after the marker.
 const TEXT_RESERVED_NAMES = new Set([
   "Proxy", "DIRECT", "REJECT", AUTO_GROUP, CHAIN_GROUP,
   ENTRY_AUTO, EXIT_AUTO, ENTRY_AUTO_SUB, EXIT_AUTO_SUB,
@@ -382,7 +383,12 @@ function dedupeTextPairs(entryPairs, exitPairs) {
     pair.name = name;
   };
   for (const p of entryPairs || []) claim(p);
-  for (const p of exitPairs || []) claim(p);
+  for (const p of exitPairs || []) {
+    if (entryPairs && p.name && !p.name.startsWith("⛓/ ")) {
+      p.name = "⛓/ " + p.name;
+    }
+    claim(p);
+  }
 }
 
 
