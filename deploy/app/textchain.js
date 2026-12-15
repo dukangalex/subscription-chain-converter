@@ -422,6 +422,56 @@ function xmuxExtraOf(node) {
   return Object.keys(out).length ? JSON.stringify(out) : "";
 }
 
+
+// WireGuard helpers (nodes arrive normalized from landing_server.py:
+// reserved is a byte array, _addresses/_dns carry the CIDR/DNS lists).
+function wgPeersOf(node) {
+  const raw = Array.isArray(node.peers) && node.peers.length
+    ? node.peers : [node];
+  return raw.map((pr) => {
+    const peer = {
+      server: pr.server, port: toPort(pr.port, 51820),
+      "public-key": pr["public-key"] || "",
+    };
+    if (pr["pre-shared-key"]) peer["pre-shared-key"] = pr["pre-shared-key"];
+    const allowed = pr["allowed-ips"] || node["allowed-ips"];
+    peer["allowed-ips"] = Array.isArray(allowed) && allowed.length
+      ? allowed.map(String)
+      : ["0.0.0.0/0", ...(node.ipv6 ? ["::/0"] : [])];
+    const res = pr.reserved ?? node.reserved;
+    if (Array.isArray(res) && res.length === 3) peer.reserved = res;
+    const ka = intOr(pr["persistent-keepalive"] ??
+      node["persistent-keepalive"], 0);
+    if (ka > 0) peer["persistent-keepalive"] = ka;
+    return peer;
+  });
+}
+function surgeWgSection(node, secName) {
+  const lines = [`[WireGuard ${secName}]`,
+    `private-key = ${node["private-key"] || ""}`];
+  if (node.ip) lines.push(`self-ip = ${node.ip}`);
+  if (node.ipv6) lines.push(`self-ip-v6 = ${node.ipv6}`);
+  const dns = node._dns || node.dns;
+  if (Array.isArray(dns) && dns.length) {
+    lines.push(`dns-server = ${dns.join(", ")}`);
+  }
+  if (node.mtu) lines.push(`mtu = ${node.mtu}`);
+  for (const pr of wgPeersOf(node)) {
+    const bits = [`public-key = ${pr["public-key"]}`,
+      `allowed-ips = "${pr["allowed-ips"].join(", ")}"`,
+      `endpoint = ${urlHost(String(pr.server))}:${pr.port}`];
+    if (pr["pre-shared-key"]) {
+      bits.push(`preshared-key = ${pr["pre-shared-key"]}`);
+    }
+    if (pr.reserved) bits.push(`client-id = ${pr.reserved.join("/")}`);
+    if (pr["persistent-keepalive"]) {
+      bits.push(`keepalive = ${pr["persistent-keepalive"]}`);
+    }
+    lines.push(`peer = (${bits.join(", ")})`);
+  }
+  return lines.join("\n");
+}
+
 function nodeToShareLink(node) {
   const t = nodeType(node);
   const host = urlHost(hostOf(node));
@@ -526,8 +576,31 @@ function nodeToShareLink(node) {
       : "";
     return `${node.tls ? "https" : "http"}://${auth}${host}:${port}` + frag;
   }
-  // snell, ssr, socks5, wireguard, ... have no standard share
-  // link; skip rather than emit something no client can import.
+  if (t === "wireguard") {
+    // Community wireguard:// form (Surge/v2rayN parameter set).
+    const addrs = node._addresses && node._addresses.length
+      ? node._addresses
+      : [node.ip ? `${node.ip}/32` : "",
+         node.ipv6 ? `${node.ipv6}/128` : ""].filter(Boolean);
+    const dns = node._dns || node.dns;
+    return `wireguard://${encodeURIComponent(node["private-key"] || "")}` +
+      `@${host}:${portOf(node)}` + q([
+        ["publickey", node["public-key"] || ""],
+        ["address", addrs.join(",")],
+        ["presharedkey", node["pre-shared-key"] || ""],
+        ["reserved", Array.isArray(node.reserved)
+          ? node.reserved.join(",") : ""],
+        ["mtu", node.mtu || ""],
+        ["dns", Array.isArray(dns) ? dns.join(",") : ""],
+        ["keepalive", node["persistent-keepalive"] || ""],
+        ["allowedips", Array.isArray(node["allowed-ips"]) &&
+          node["allowed-ips"].join(",") !== "0.0.0.0/0,::/0" &&
+          node["allowed-ips"].join(",") !== "0.0.0.0/0"
+          ? node["allowed-ips"].join(",") : ""],
+      ]) + frag;
+  }
+  // snell, ssr, socks5, masque, ... have no standard share link;
+  // skip rather than emit something no client can import.
   return null;
 }
 
@@ -614,8 +687,13 @@ function surgeEmit(node) {
     if (node.password) parts.push("password=" + node.password);
     parts.push("tls=" + (node.tls ? "true" : "false"));
     if (scv) parts.push("skip-cert-verify=true");
+  } else if (t === "wireguard") {
+    // Two-part form: the [Proxy] line only names a detached
+    // [WireGuard <section>] block; renderPairs fills the unique
+    // section name and attaches the block to the pair.
+    return "wireguard, section-name=__WGSECTION__";
   } else {
-    // vless, tuic, ssr, wireguard, ... — Surge has no native syntax
+    // vless, tuic, ssr, masque, ... — Surge has no native syntax
     // for them (see the header note); skip.
     return null;
   }
@@ -752,6 +830,35 @@ function loonEmit(node) {
     }
     if (node.tls && sni) parts.push("tls-name=" + sni);
     if (scv) parts.push("skip-cert-verify=true");
+  } else if (t === "wireguard") {
+    // Loon single-line form; dns/dnsv6 split by family, values
+    // with commas or "=" quoted. udp=true is appended below.
+    parts.push("WireGuard");
+    if (node.ip) parts.push("interface-ip=" + node.ip);
+    if (node.ipv6) parts.push("interface-ipv6=" + node.ipv6);
+    parts.push("private-key=" + quoted(node["private-key"] || ""));
+    if (node.mtu) parts.push("mtu=" + node.mtu);
+    const dns = node._dns || node.dns || [];
+    const dns4 = dns.filter((d) => !String(d).includes(":"));
+    const dns6 = dns.filter((d) => String(d).includes(":"));
+    if (dns4.length) parts.push("dns=" + dns4.join(","));
+    if (dns6.length) parts.push("dnsv6=" + dns6.join(","));
+    const peers = wgPeersOf(node);
+    const ka = peers[0] && peers[0]["persistent-keepalive"];
+    if (ka) parts.push("keepalive=" + ka);
+    const peerStrs = peers.map((pr) => {
+      const bits = ["public-key=" + quoted(pr["public-key"])];
+      if (pr["pre-shared-key"]) {
+        bits.push("preshared-key=" + quoted(pr["pre-shared-key"]));
+      }
+      if (pr.reserved) {
+        bits.push(`reserved=[${pr.reserved.join(",")}]`);
+      }
+      bits.push("allowed-ips=" + quoted(pr["allowed-ips"].join(",")));
+      bits.push(`endpoint=${urlHost(String(pr.server))}:${pr.port}`);
+      return "{" + bits.join(",") + "}";
+    });
+    parts.push(`peers=[${peerStrs.join(",")}]`);
   } else {
     return null;
   }
@@ -897,13 +1004,20 @@ function quanxEmit(node) {
 
 const TEXT_EMITTERS = { surge: surgeEmit, loon: loonEmit, quanx: quanxEmit };
 
+let wgSectionSeq = 0;
 function renderPairs(target, nodes) {
   const emit = TEXT_EMITTERS[target];
   const out = [];
   for (const n of nodes) {
     const body = emit(n);
     if (body === null) continue;
-    out.push({ name: txtName(n.name), body });
+    const pair = { name: txtName(n.name), body };
+    if (target === "surge" && body.includes("__WGSECTION__")) {
+      const sec = `wg${++wgSectionSeq}`;
+      pair.body = body.replace("__WGSECTION__", sec);
+      pair.section = surgeWgSection(n, sec);
+    }
+    out.push(pair);
   }
   return out;
 }
@@ -965,6 +1079,9 @@ function assembleSurge(entries, exits) {
   }
   lines.push("IP-CIDR6,::1/128,DIRECT,no-resolve",
     "GEOIP,CN,DIRECT", "FINAL,Proxy");
+  for (const p of [...(entries || []), ...exits]) {
+    if (p.section) lines.push("", p.section);
+  }
   return lines.join("\n") + "\n";
 }
 
@@ -1095,8 +1212,16 @@ function buildTextPlain(target, nodes) {
     throw new Error(`没有 ${TEXT_FORMAT_NAMES[target]} 可用的节点` +
       "（该客户端不支持所给协议）");
   }
-  return [TEXT_ASSEMBLERS[target](null, pairs),
-    "text/plain; charset=utf-8"];
+  let body = TEXT_ASSEMBLERS[target](null, pairs);
+  if (target === "quanx") {
+    const skipped = nodes.filter((n) =>
+      ["wireguard", "masque"].includes(nodeType(n))).length;
+    if (skipped) {
+      body = `# ${skipped} 个 WireGuard/MASQUE 节点 Quantumult X ` +
+        "不支持，已跳过\n" + body;
+    }
+  }
+  return [body, "text/plain; charset=utf-8"];
 }
 
 function chainPool(nodes) {
@@ -1195,8 +1320,16 @@ function textChainFromPools(target, entryPool, exitPool) {
     throw new Error(`没有 ${TEXT_FORMAT_NAMES[target]} 可用的` +
       "入口或出口节点（该客户端不支持所给协议）");
   }
-  return [TEXT_ASSEMBLERS[target](entries, exits),
-    "text/plain; charset=utf-8"];
+  let body = TEXT_ASSEMBLERS[target](entries, exits);
+  if (target === "quanx") {
+    const skipped = [...enodes, ...xnodes].filter((n) =>
+      ["wireguard", "masque"].includes(nodeType(n))).length;
+    if (skipped) {
+      body = `# ${skipped} 个 WireGuard/MASQUE 节点 Quantumult X ` +
+        "不支持，已跳过\n" + body;
+    }
+  }
+  return [body, "text/plain; charset=utf-8"];
 }
 
 let input = "";

@@ -245,6 +245,205 @@ def _apply_tls_uri(node, q):
         node["skip-cert-verify"] = True
 
 
+
+# ------------------------------------------- WireGuard / WARP / MASQUE
+# Internal node shape is the Mihomo form (type: wireguard with
+# private-key/public-key/ip/ipv6/allowed-ips/reserved/mtu), plus
+# two internal-only fields clash_emit strips: _addresses (CIDR
+# list, for sing-box endpoints) and _dns. MASQUE nodes keep the
+# Mihomo type: masque shape; sing-box has no MASQUE in a stable
+# release yet (1.15.0 alpha/beta), so they only emit to Mihomo.
+def _wg_reserved(v):
+    if isinstance(v, (list, tuple)):
+        try:
+            a = [int(x) for x in v]
+        except (TypeError, ValueError):
+            return None
+        return a if len(a) == 3 and all(0 <= x <= 255 for x in a) else None
+    t = str(v or "").strip()
+    if not t:
+        return None
+    if re.fullmatch(r"\d+\s*[,/]\s*\d+\s*[,/]\s*\d+", t):
+        return _wg_reserved(re.split(r"[,/]", t))
+    try:
+        b = _b64d(t)
+        if len(b) == 3:
+            return list(b)
+    except Exception:
+        pass
+    return None
+
+
+def _wg_peers_of(node):
+    raw = node.get("peers") if isinstance(node.get("peers"), list) \
+        and node["peers"] else [node]
+    peers = []
+    for pr in raw:
+        peer = {"server": pr.get("server"),
+                "port": int(pr.get("port") or 51820),
+                "public-key": pr.get("public-key") or ""}
+        psk = pr.get("pre-shared-key") or pr.get("presharedkey")
+        if psk:
+            peer["pre-shared-key"] = psk
+        allowed = pr.get("allowed-ips") or node.get("allowed-ips")
+        peer["allowed-ips"] = [str(x) for x in allowed] \
+            if isinstance(allowed, list) and allowed else \
+            ["0.0.0.0/0"] + (["::/0"] if node.get("ipv6") else [])
+        res = _wg_reserved(pr.get("reserved", node.get("reserved")))
+        if res:
+            peer["reserved"] = res
+        try:
+            ka = int(pr.get("persistent-keepalive")
+                     or node.get("persistent-keepalive") or 0)
+        except (TypeError, ValueError):
+            ka = 0
+        if ka > 0:
+            peer["persistent-keepalive"] = ka
+        peers.append(peer)
+    return peers
+
+
+def _wg_normalize(node):
+    t = str(node.get("type") or "").lower()
+    if t == "masque":
+        node.setdefault("udp", True)
+        if node.get("mtu") is not None:
+            try:
+                node["mtu"] = int(node["mtu"])
+            except (TypeError, ValueError):
+                node["mtu"] = 1280
+        return node
+    if t != "wireguard":
+        return node
+    node.setdefault("udp", True)
+    if not node.get("_addresses"):
+        addrs = []
+        if node.get("ip"):
+            v = str(node["ip"])
+            addrs.append(v if "/" in v else v + "/32")
+        if node.get("ipv6"):
+            v = str(node["ipv6"])
+            addrs.append(v if "/" in v else v + "/128")
+        if addrs:
+            node["_addresses"] = addrs
+    if node.get("ip"):
+        node["ip"] = str(node["ip"]).split("/")[0]
+    if node.get("ipv6"):
+        node["ipv6"] = str(node["ipv6"]).split("/")[0]
+    for a in node.get("_addresses") or []:
+        if ":" in a and not node.get("ipv6"):
+            node["ipv6"] = a.split("/")[0]
+        if ":" not in a and not node.get("ip"):
+            node["ip"] = a.split("/")[0]
+    dns = node.get("_dns") or node.get("dns")
+    if isinstance(dns, list) and dns:
+        node["_dns"] = [str(x) for x in dns]
+        node["dns"] = node["_dns"]
+        node.setdefault("remote-dns-resolve", True)
+    peers = _wg_peers_of(node)
+    node["peers"] = peers
+    first = peers[0]
+    node["server"] = first["server"]
+    node["port"] = first["port"]
+    node["public-key"] = first["public-key"]
+    if first.get("pre-shared-key"):
+        node["pre-shared-key"] = first["pre-shared-key"]
+    node["allowed-ips"] = first["allowed-ips"]
+    if first.get("reserved"):
+        node["reserved"] = first["reserved"]
+    else:
+        node.pop("reserved", None)
+    if first.get("persistent-keepalive"):
+        node["persistent-keepalive"] = first["persistent-keepalive"]
+    if node.get("mtu") is not None:
+        try:
+            node["mtu"] = int(node["mtu"])
+        except (TypeError, ValueError):
+            node["mtu"] = 1280
+    return node
+
+
+def _parse_wg_conf(text, name_hint=None):
+    """Whole wg-quick / wgcf .conf text -> one node per [Peer].
+
+    WARP profiles from wgcf carry no Reserved (it lives in the
+    register API's client_id); a nonstandard Reserved line is
+    honored when present, absence stays absence.
+    """
+    iface = {"Address": [], "DNS": []}
+    peers = []
+    cur = None
+    for raw_line in str(text).splitlines():
+        line = raw_line.strip()
+        if not line or line[0] in "#;":
+            continue
+        m = re.fullmatch(r"\[([^\]]+)\]", line)
+        if m:
+            name = m.group(1).strip().lower()
+            if name == "peer":
+                cur = {}
+                peers.append(cur)
+            elif name == "interface":
+                cur = iface
+            else:
+                cur = None
+            continue
+        if cur is None or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        key, val = key.strip(), val.strip()
+        if cur is iface and key in ("Address", "DNS"):
+            iface[key] += [x.strip() for x in val.split(",") if x.strip()]
+        elif cur is iface:
+            iface[key] = val
+        elif key == "AllowedIPs":
+            cur["AllowedIPs"] = cur.get("AllowedIPs", []) + \
+                [x.strip() for x in val.split(",") if x.strip()]
+        else:
+            cur[key] = val
+    if not iface.get("PrivateKey") or not peers:
+        return []
+    out = []
+    for pr in peers:
+        if not pr.get("PublicKey") or not pr.get("Endpoint"):
+            continue
+        host, port = pr["Endpoint"], 51820
+        m6 = re.fullmatch(r"\[(.+)\]:(\d+)", pr["Endpoint"])
+        m4 = re.fullmatch(r"(.+):(\d+)", pr["Endpoint"])
+        if m6:
+            host, port = m6.group(1), int(m6.group(2))
+        elif m4:
+            host, port = m4.group(1), int(m4.group(2))
+        warp = host.lower().endswith("cloudflareclient.com")
+        node = {"name": name_hint or ("WARP" if warp else "WireGuard"),
+                "type": "wireguard", "server": host, "port": port,
+                "private-key": iface["PrivateKey"],
+                "public-key": pr["PublicKey"],
+                "_addresses": iface["Address"]}
+        if pr.get("PresharedKey"):
+            node["pre-shared-key"] = pr["PresharedKey"]
+        if pr.get("AllowedIPs"):
+            node["allowed-ips"] = pr["AllowedIPs"]
+        res = _wg_reserved(pr.get("Reserved") or iface.get("Reserved"))
+        if res:
+            node["reserved"] = res
+        if iface.get("MTU"):
+            try:
+                node["mtu"] = int(iface["MTU"])
+            except ValueError:
+                pass
+        if iface["DNS"]:
+            node["_dns"] = iface["DNS"]
+        try:
+            ka = int(pr.get("PersistentKeepalive") or 0)
+        except ValueError:
+            ka = 0
+        if ka > 0:
+            node["persistent-keepalive"] = ka
+        out.append(_wg_normalize(node))
+    return out
+
+
 def parse_uri(line):
     line = line.strip()
     if "://" not in line:
@@ -343,6 +542,150 @@ def parse_uri(line):
             if q.get("sni"):
                 node["servername"] = q["sni"][0]
             return node
+        if scheme == "snell":
+            # snell://psk@host:port?version=6&userkey=<ClientID>&udp=1
+            # Mihomo v1.19.35: userkey is the v6 per-user ClientID.
+            def q1(key):
+                vs = q.get(key)
+                return vs[0] if vs else None
+            node = {"name": name, "type": "snell", "server": host,
+                    "port": port or 443,
+                    "psk": q1("psk") or _unq(u.username or "")}
+            if q1("version"):
+                try:
+                    node["version"] = int(q1("version"))
+                except ValueError:
+                    pass
+            uk = q1("userkey") or q1("userKey") or q1("user-key")
+            if uk:
+                node["userkey"] = uk
+            if q1("udp") in ("1", "true"):
+                node["udp"] = True
+            if q1("reuse") in ("1", "true"):
+                node["reuse"] = True
+            if q1("mode"):
+                node["mode"] = q1("mode")
+            if q1("obfs"):
+                node["obfs-opts"] = {"mode": q1("obfs")}
+                if q1("obfs-host"):
+                    node["obfs-opts"]["host"] = q1("obfs-host")
+            return node
+        gost_flags = {
+            "gost-relay": {}, "relay": {},
+            "relay+tls": {"tls": True}, "relay+ws": {"ws": True},
+            "relay+wss": {"ws": True, "tls": True},
+            "relay+mws": {"ws": True, "mux": True},
+            "relay+mwss": {"ws": True, "mux": True, "tls": True},
+            "relay+mtls": {"mux": True, "tls": True},
+        }.get(scheme)
+        if gost_flags is not None:
+            # gost-relay://user:pass@host:port?ws=1&path=/ws&mux=1
+            # (GOST relay+<transport> spellings map to same flags).
+            def q1(key):
+                vs = q.get(key)
+                return vs[0] if vs else None
+
+            def flag(key, dflt):
+                v = q1(key)
+                return dflt if v is None else v.lower() in ("1", "true")
+            node = {"name": name, "type": "gost-relay", "server": host,
+                    "port": port or 443}
+            if u.username:
+                node["username"] = _unq(u.username)
+            if u.password:
+                node["password"] = _unq(u.password)
+            if flag("forward", False):
+                node["forward"] = True
+            if flag("udp", False):
+                node["udp"] = True
+            if flag("tls", bool(gost_flags.get("tls"))):
+                node["tls"] = True
+            if flag("mux", bool(gost_flags.get("mux"))):
+                node["mux"] = True
+            wspath, wshost = q1("path"), q1("host")
+            if flag("ws", bool(gost_flags.get("ws"))
+                    or bool(wspath or wshost)):
+                node["ws"] = True
+                ws = {}
+                if wspath:
+                    ws["path"] = wspath
+                if wshost:
+                    ws["headers"] = {"Host": wshost}
+                if ws:
+                    node["ws-opts"] = ws
+            if q1("sni"):
+                node["sni"] = q1("sni")
+            fp = q1("fp") or q1("client-fingerprint")
+            if fp:
+                node["client-fingerprint"] = fp
+            if (q1("insecure") or q1("allowInsecure")) in ("1", "true"):
+                node["skip-cert-verify"] = True
+            return node
+        if scheme in ("wireguard", "wg"):
+            # Community share-link form (no formal spec): private
+            # key in userinfo, publickey/address/reserved/mtu/dns/
+            # presharedkey/keepalive in the query. A second form
+            # carries the whole .conf base64-encoded (Amnezia-style);
+            # tell them apart by the absence of "@" and "?".
+            bare = rest.split("#")[0]
+            if "@" not in bare and "?" not in bare:
+                conf_nodes = _parse_wg_conf(
+                    _b64d(bare).decode("utf-8", "replace"),
+                    name if name != scheme else None)
+                if not conf_nodes:
+                    return None
+                node = conf_nodes[0]
+                if len(conf_nodes) > 1:
+                    node["peers"] = [p for n in conf_nodes
+                                     for p in _wg_peers_of(n)]
+                    _wg_normalize(node)
+                return node
+            qn = {}
+            for k, vs in q.items():
+                qn[re.sub(r"[-_]", "", k.lower())] = vs[0] if vs else ""
+
+            def qv(*keys):
+                for k in keys:
+                    if qn.get(k):
+                        return qn[k]
+                return ""
+            priv = _unq(u.username or "") or qv("privatekey", "secretkey")
+            pub = qv("publickey", "peerpublickey")
+            if not priv or not pub or not host:
+                return None
+            addrs = [x.strip() for x in
+                     qv("address", "addresses", "localaddress").split(",")
+                     if x.strip()]
+            if qv("ip"):
+                v = qv("ip")
+                addrs.append(v if "/" in v else v + "/32")
+            if qv("ipv6"):
+                v = qv("ipv6")
+                addrs.append(v if "/" in v else v + "/128")
+            warp = host.lower().endswith("cloudflareclient.com")
+            node = {"name": name if name != scheme
+                    else ("WARP" if warp else "WireGuard"),
+                    "type": "wireguard", "server": host,
+                    "port": port or 51820, "private-key": priv,
+                    "public-key": pub, "_addresses": addrs}
+            if qv("presharedkey"):
+                node["pre-shared-key"] = qv("presharedkey")
+            allowed = [x.strip() for x in qv("allowedips").split(",")
+                       if x.strip()]
+            if allowed:
+                node["allowed-ips"] = allowed
+            res = _wg_reserved(qv("reserved"))
+            if res:
+                node["reserved"] = res
+            if qv("mtu").isdigit():
+                node["mtu"] = int(qv("mtu"))
+            dns = [x.strip() for x in qv("dns").split(",") if x.strip()]
+            if dns:
+                node["_dns"] = dns
+            ka = qv("keepalive", "persistentkeepalive")
+            if ka.isdigit() and int(ka) > 0:
+                node["persistent-keepalive"] = int(ka)
+            return _wg_normalize(node)
         if scheme in ("http", "https"):
             # HTTP(S) proxy endpoints are handed out as bare links
             # (https://host:port, optional userinfo and #name). Only
@@ -368,6 +711,41 @@ def parse_uri(line):
 # ------------------------------------------------- sing-box outbound -> node
 def sb_to_node(o):
     t = o.get("type")
+    if t == "wireguard":
+        # sing-box endpoint form (peers[]) and the legacy outbound
+        # form (peer_public_key) both land on the Mihomo shape.
+        node = {"name": o.get("tag") or "WireGuard",
+                "type": "wireguard",
+                "private-key": o.get("private_key") or "",
+                "_addresses": o.get("address")
+                or o.get("local_address") or []}
+        if o.get("mtu"):
+            node["mtu"] = o["mtu"]
+        if isinstance(o.get("peers"), list) and o["peers"]:
+            peers = []
+            for pr in o["peers"]:
+                peer = {"server": pr.get("address"),
+                        "port": pr.get("port") or 51820,
+                        "public-key": pr.get("public_key") or "",
+                        "allowed-ips": pr.get("allowed_ips") or []}
+                if pr.get("pre_shared_key"):
+                    peer["pre-shared-key"] = pr["pre_shared_key"]
+                if pr.get("reserved"):
+                    peer["reserved"] = pr["reserved"]
+                if pr.get("persistent_keepalive_interval"):
+                    peer["persistent-keepalive"] = \
+                        pr["persistent_keepalive_interval"]
+                peers.append(peer)
+            node["peers"] = peers
+        else:
+            node["server"] = o.get("server")
+            node["port"] = o.get("server_port") or 51820
+            node["public-key"] = o.get("peer_public_key") or ""
+            if o.get("pre_shared_key"):
+                node["pre-shared-key"] = o["pre_shared_key"]
+            if o.get("reserved"):
+                node["reserved"] = o["reserved"]
+        return _wg_normalize(node)
     node = {"name": o.get("tag"), "type": t, "server": o.get("server"),
             "port": o.get("server_port")}
     tls = o.get("tls") or {}
@@ -432,13 +810,25 @@ def _classify_text(text, depth=0):
     text = text.strip()
     if not text:
         return []
+    if re.search(r"\[interface\]", text, re.I) and \
+            re.search(r"privatekey\s*=", text, re.I):
+        conf_nodes = _parse_wg_conf(text)
+        if conf_nodes:
+            return conf_nodes
     if text.startswith("{"):
         try:
             doc = json.loads(text)
-            if isinstance(doc, dict) and doc.get("outbounds"):
-                return [sb_to_node(o) for o in doc["outbounds"]
-                        if o.get("type") not in GROUP_TYPES | BUILTIN_TYPES
-                        and o.get("server")]
+            if isinstance(doc, dict) and (doc.get("outbounds")
+                                          or doc.get("endpoints")):
+                leaves = [o for o in doc.get("outbounds") or []
+                          if o.get("type")
+                          not in GROUP_TYPES | BUILTIN_TYPES
+                          and o.get("server")]
+                eps = [o for o in doc.get("endpoints") or []
+                       if o.get("type") == "wireguard"]
+                nodes = [sb_to_node(o) for o in leaves + eps]
+                if nodes:
+                    return nodes
         except Exception:
             pass
     try:
@@ -460,7 +850,8 @@ def _classify_text(text, depth=0):
         pass
     try:
         decoded = _b64d(text).decode("utf-8", "replace")
-        if "://" in decoded or "proxies:" in decoded:
+        if "://" in decoded or "proxies:" in decoded or \
+                re.search(r"\[interface\]", decoded, re.I):
             inner = _classify_text(decoded, depth)
             if inner:
                 return inner
@@ -545,6 +936,7 @@ def gather(items, sink=None):
         for n in found:
             if not n.get("server") or not n.get("type"):
                 continue
+            n = _wg_normalize(n)
             if any(isinstance(n.get(k), str)
                    and n[k].strip().lower() in ("none", "null")
                    for k in ("username", "password")):
@@ -606,6 +998,34 @@ def _transport_sb(node):
 
 def sb_emit(node):
     t = (node.get("type") or "").lower()
+    if t == "wireguard":
+        # sing-box carries WireGuard as a top-level endpoint, not
+        # an outbound; assemblers split endpoints into
+        # cfg["endpoints"] (groups still reference the tag).
+        peers = []
+        for pr in _wg_peers_of(node):
+            peer = {"address": pr["server"], "port": pr["port"],
+                    "public_key": pr["public-key"],
+                    "allowed_ips": pr["allowed-ips"]}
+            if pr.get("pre-shared-key"):
+                peer["pre_shared_key"] = pr["pre-shared-key"]
+            if pr.get("reserved"):
+                peer["reserved"] = pr["reserved"]
+            if pr.get("persistent-keepalive"):
+                peer["persistent_keepalive_interval"] = \
+                    pr["persistent-keepalive"]
+            peers.append(peer)
+        ep = {"type": "wireguard",
+              "tag": str(node.get("name") or t),
+              "address": node.get("_addresses") or
+              ([node["ip"] + "/32"] if node.get("ip")
+               else ["172.16.0.2/32"]) +
+              ([node["ipv6"] + "/128"] if node.get("ipv6") else []),
+              "private_key": node.get("private-key") or "",
+              "peers": peers}
+        if node.get("mtu"):
+            ep["mtu"] = node["mtu"]
+        return ep
     ob = {"type": t, "tag": str(node.get("name") or t),
           "server": node.get("server"), "server_port": int(node.get("port") or 443),
           # sing-box 1.12 migration: replaces the legacy outbound DNS rule.
@@ -681,7 +1101,18 @@ def sb_emit(node):
 
 
 def clash_emit(node):
-    p = {k: v for k, v in node.items() if v is not None}
+    p = {k: v for k, v in node.items()
+         if v is not None and not k.startswith("_")}
+    if (p.get("type") or "").lower() == "wireguard":
+        if isinstance(p.get("peers"), list) and len(p["peers"]) > 1:
+            # Multi-peer form: Mihomo ignores top-level peer fields
+            # when peers[] is present; drop the mirrors.
+            for k in ("server", "port", "public-key",
+                      "pre-shared-key", "allowed-ips", "reserved",
+                      "persistent-keepalive"):
+                p.pop(k, None)
+        else:
+            p.pop("peers", None)
     if (p.get("type") or "").lower() == "ss" and "cipher" not in p:
         p["cipher"] = "aes-256-gcm"
     return p
@@ -1100,14 +1531,29 @@ def _build_config_impl(target, items, sink=None,
         cfg = _skeleton("skeleton_singbox.json")
         emitted = []
         for n in plain_nodes:
-            o = sb_emit(n)
+            try:
+                o = sb_emit(n)
+            except ValueError:
+                # Unsupported in sing-box (masque, snell, ...):
+                # dropped like the CF edition, never fatal alone.
+                continue
             o.pop("detour", None)
             emitted.append(o)
+        if not emitted:
+            if any(str(n.get("type") or "").lower() == "masque"
+                   for n in plain_nodes):
+                raise ValueError(
+                    "MASQUE 节点 sing-box 正式版不支持，仅 Mihomo 可用")
+            raise ValueError("没有可用节点")
         tags = [o["tag"] for o in emitted]
+        endpoints = [o for o in emitted if o.get("type") == "wireguard"]
+        if endpoints:
+            cfg["endpoints"] = endpoints
         out = []
         for o in cfg["outbounds"]:
             if o.get("type") == "@nodes@":
-                out.extend(emitted)
+                out.extend(o2 for o2 in emitted
+                           if o2.get("type") != "wireguard")
                 continue
             if "outbounds" in o:
                 o["outbounds"] = _fill_members(o.get("outbounds"),
@@ -1374,7 +1820,9 @@ CLASHBASE = _clashbase_load()
 
 def _nodes(cfg):
     return [o for o in cfg["outbounds"]
-            if o.get("type") not in GROUP_TYPES | BUILTIN_TYPES]
+            if o.get("type") not in GROUP_TYPES | BUILTIN_TYPES] + \
+        [o for o in cfg.get("endpoints") or []
+         if o.get("type") == "wireguard"]
 
 
 # Overlay switches for the sing-box overlay script, fixed for this
@@ -2139,6 +2587,8 @@ def _sb_leaf_fix(o):
     field differing from the tag is removed. The overlay options
     this backend fixes (SB_OVERLAY) leave the resolver strategy
     empty, matching the script's behavior for those options."""
+    if o.get("type") == "wireguard":
+        return o
     st = str(o.get("domain_strategy") or "")
     cur = o.get("domain_resolver")
     if isinstance(cur, dict):
@@ -2223,11 +2673,17 @@ def _own_singbox_chain(enodes, xnodes, origin=None):
             o["tag"] = tag
             o["detour"] = ENTRY_AUTO
             exits.append(o)
+        endpoints = [o for o in entries + exits
+                     if o.get("type") == "wireguard"]
+        if endpoints:
+            sk["endpoints"] = endpoints
         out = []
         for o in sk.get("outbounds") or []:
             if o.get("type") == "@nodes@":
-                out.extend(entries)
-                out.extend(exits)
+                out.extend(o2 for o2 in entries
+                           if o2.get("type") != "wireguard")
+                out.extend(o2 for o2 in exits
+                           if o2.get("type") != "wireguard")
                 continue
             if "outbounds" in o:
                 o["outbounds"] = _fill_members(o.get("outbounds"),
@@ -2348,7 +2804,9 @@ def _merge_singbox_impl(entry_items, exit_items, origin=None,
     if built is not None:
         print("chain target=singbox path=own", flush=True)
         return _ech_fix_body(_finish_chain_singbox(built[0])), built[1]
-    scripted = _overlay_chain(enodes, xnodes)
+    scripted = None if any(o.get("type") == "wireguard"
+                           for o in enodes + xnodes) \
+        else _overlay_chain(enodes, xnodes)
     if scripted is not None:
         print("chain target=singbox path=scripted", flush=True)
         return _ech_fix_body(_finish_chain_singbox(scripted[0])), scripted[1]
@@ -2360,15 +2818,25 @@ def _merge_singbox_impl(entry_items, exit_items, origin=None,
            if o.get("type") in BUILTIN_TYPES
            or o.get("tag") == "REJECT"
            or str(o.get("tag") or "").startswith("🇨🇳 直连")]
+    fallback_endpoints = []
     for o in xnodes:
         o = dict(o)
         o["tag"] = xmap[o["tag"]]
         o["detour"] = ENTRY_AUTO
-        out.append(o)
+        if o.get("type") == "wireguard":
+            fallback_endpoints.append(o)
+        else:
+            out.append(o)
     for o in enodes:
         o = dict(o)
         o["tag"] = emap[o["tag"]]
-        out.append(o)
+        o.pop("detour", None)
+        if o.get("type") == "wireguard":
+            fallback_endpoints.append(o)
+        else:
+            out.append(o)
+    if fallback_endpoints:
+        xcfg["endpoints"] = fallback_endpoints
     for o in xcfg["outbounds"]:
         if o.get("type") in GROUP_TYPES and o.get("tag") != OLD_AUTO:
             g = dict(o)
@@ -2801,14 +3269,26 @@ def _plain_text_local(target, items, sink=None,
     parts = [p.strip() for p in (items or "").split("|") if p.strip()]
     if not parts:
         return None
+    # WireGuard/WARP (.conf block, wireguard:// link, YAML node)
+    # and MASQUE YAML nodes also render locally: the delegated
+    # backend cannot parse them, the native renderer can.
+    low = (items or "").lower()
+    has_wg = ("[interface]" in low or "type: wireguard" in low
+              or "type: masque" in low)
     has_http = False
     for p in parts:
+        if "[interface]" in p.lower():
+            continue
         n = parse_uri(p)
         if not n:
+            if has_wg:
+                continue
             return None
         if n.get("type") == "http":
             has_http = True
-    if not has_http:
+        if n.get("type") == "wireguard":
+            has_wg = True
+    if not (has_http or has_wg):
         return None
     import subprocess
     here = os.path.dirname(os.path.abspath(__file__))
@@ -3431,6 +3911,7 @@ footer a{color:#5eead4}
 <div class="hero-badge">SUBSCRIPTION CONVERTER · VPS端</div>
 <h1>订阅转换</h1>
 <p class="sub">把节点、订阅转成客户端能直接用的订阅链接，支持普通转换与链式代理。</p>
+<p class="note" style="text-align:center">支持输入：Shadowsocks、VMess、VLESS、Trojan、Hysteria2、TUIC、AnyTLS、Snell、GOST Relay、HTTP(S) 端点、WireGuard / WARP（.conf 或 wireguard:// 链接）、MASQUE（Mihomo YAML 节点，仅输出 Mihomo）；也可整块粘贴 Clash YAML、sing-box JSON、base64 订阅。Quantumult X 不支持 WireGuard / MASQUE。</p>
 </header>
 
 <div class="card">
@@ -3506,7 +3987,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.27 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.28 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3522,7 +4003,7 @@ function lines(id){
 }
 function itemsOf(id){
   var t=$(id).value.trim();
-  if(t && (t.charAt(0)==="{" || /(^|\n)\s*proxies\s*:/.test(t))) return [t];
+  if(t && (t.charAt(0)==="{" || /(^|\n)\s*proxies\s*:/.test(t) || /\[interface\]/i.test(t))) return [t];
   return lines(id);
 }
 function showErr(id,msg){var e=$(id);e.textContent=msg;e.style.display="block"}
@@ -3743,7 +4224,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.27";
+  var CURVER="1.3.28";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
