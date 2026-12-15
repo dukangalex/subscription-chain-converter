@@ -414,6 +414,20 @@ function xmuxExtraOf(node) {
     }
     if (Object.keys(xm).length) out.xmux = xm;
   }
+  if (xh["max-receive-buffer-per-stream"] !== undefined) {
+    out.maxReceiveBufferPerStream = xh["max-receive-buffer-per-stream"];
+  }
+  const dl = xh["download-settings"];
+  if (dl && typeof dl === "object") {
+    const ds = {};
+    if (dl["max-receive-buffer-per-stream"] !== undefined) {
+      ds.maxReceiveBufferPerStream = dl["max-receive-buffer-per-stream"];
+    }
+    if (dl.path) ds.path = dl.path;
+    if (dl.host) ds.host = dl.host;
+    if (dl.headers) ds.headers = dl.headers;
+    if (Object.keys(ds).length) out.downloadSettings = ds;
+  }
   if (xh["x-padding-obfs-mode"]) out.xPaddingObfsMode = true;
   if (xh["x-padding-key"]) out.xPaddingKey = xh["x-padding-key"];
   if (xh["x-padding-header"]) out.xPaddingHeader = xh["x-padding-header"];
@@ -1213,12 +1227,12 @@ function buildTextPlain(target, nodes) {
       "（该客户端不支持所给协议）");
   }
   let body = TEXT_ASSEMBLERS[target](null, pairs);
-  if (target === "quanx") {
+  {
     const skipped = nodes.filter((n) =>
       ["wireguard", "masque"].includes(nodeType(n))).length;
     if (skipped) {
-      body = `# ${skipped} 个 WireGuard/MASQUE 节点 Quantumult X ` +
-        "不支持，已跳过\n" + body;
+      body = `# ${skipped} 个 WireGuard/MASQUE 节点 ` +
+        `${TEXT_FORMAT_NAMES[target]} 不支持，已跳过\n` + body;
     }
   }
   return [body, "text/plain; charset=utf-8"];
@@ -1321,12 +1335,12 @@ function textChainFromPools(target, entryPool, exitPool) {
       "入口或出口节点（该客户端不支持所给协议）");
   }
   let body = TEXT_ASSEMBLERS[target](entries, exits);
-  if (target === "quanx") {
+  {
     const skipped = [...enodes, ...xnodes].filter((n) =>
       ["wireguard", "masque"].includes(nodeType(n))).length;
     if (skipped) {
-      body = `# ${skipped} 个 WireGuard/MASQUE 节点 Quantumult X ` +
-        "不支持，已跳过\n" + body;
+      body = `# ${skipped} 个 WireGuard/MASQUE 节点 ` +
+        `${TEXT_FORMAT_NAMES[target]} 不支持，已跳过\n` + body;
     }
   }
   return [body, "text/plain; charset=utf-8"];

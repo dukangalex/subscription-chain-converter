@@ -73,6 +73,23 @@ def _b64d(s):
     return base64.b64decode(s + "=" * (-len(s) % 4))
 
 
+def _xhttp_window(v):
+    # Mihomo v1.19.35 xhttp-opts.max-receive-buffer-per-stream
+    # (bytes, HTTP/2 only; 0 = library default). The kernel
+    # rejects values outside 0..2147483647, so an out-of-range
+    # input is dropped rather than emitted into a config the
+    # core would refuse. Mirrors the CF edition's xhttpWindow.
+    if v is None or v == "" or isinstance(v, bool):
+        return None
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(v, float) and not v.is_integer():
+        return None
+    return n if 0 <= n <= 2147483647 else None
+
+
 def _apply_transport(node, q):
     # splithttp is the pre-rename alias of xhttp; normalize so
     # every downstream path sees one transport name.
@@ -126,6 +143,28 @@ def _apply_transport(node, q):
                         ("xPaddingMethod", "x-padding-method")):
                     if ex.get(src):
                         xh[dst] = str(ex[src])
+                win = _xhttp_window(
+                    ex.get("maxReceiveBufferPerStream",
+                           ex.get("max-receive-buffer-per-stream")))
+                if win is not None:
+                    xh["max-receive-buffer-per-stream"] = win
+                dl = ex.get("downloadSettings",
+                            ex.get("download-settings"))
+                if isinstance(dl, dict):
+                    ds = {}
+                    dwin = _xhttp_window(
+                        dl.get("maxReceiveBufferPerStream",
+                               dl.get("max-receive-buffer-per-stream")))
+                    if dwin is not None:
+                        ds["max-receive-buffer-per-stream"] = dwin
+                    if dl.get("path"):
+                        ds["path"] = str(dl["path"])
+                    if dl.get("host"):
+                        ds["host"] = str(dl["host"])
+                    if isinstance(dl.get("headers"), dict):
+                        ds["headers"] = dl["headers"]
+                    if ds:
+                        xh["download-settings"] = ds
                 xm = ex.get("xmux")
                 if isinstance(xm, dict):
                     rs = {}
@@ -143,6 +182,11 @@ def _apply_transport(node, q):
                         xh["reuse-settings"] = rs
             except Exception:
                 pass  # malformed extra: path/host/mode still apply
+        qwin = _xhttp_window(
+            (q.get("max-receive-buffer-per-stream")
+             or q.get("maxReceiveBufferPerStream") or [None])[0])
+        if qwin is not None:
+            xh["max-receive-buffer-per-stream"] = qwin
         node["xhttp-opts"] = xh
         if q.get("alpn"):
             node["alpn"] = [s.strip() for s in q["alpn"][0].split(",")
@@ -442,6 +486,124 @@ def _parse_wg_conf(text, name_hint=None):
             node["persistent-keepalive"] = ka
         out.append(_wg_normalize(node))
     return out
+
+
+def _pem_b64(v):
+    t = re.sub(r"-----BEGIN [^-]+-----", "", str(v or ""))
+    t = re.sub(r"-----END [^-]+-----", "", t)
+    return re.sub(r"\s+", "", t)
+
+
+def _der_children(der):
+    """Children of a DER SEQUENCE as (tag, content) pairs."""
+    def read_tlv(buf, off):
+        tag = buf[off]
+        length = buf[off + 1]
+        head = 2
+        if length & 0x80:
+            n = length & 0x7F
+            length = int.from_bytes(buf[off + 2:off + 2 + n], "big")
+            head = 2 + n
+        return tag, buf[off + head:off + head + length], \
+            off + head + length
+    if not der or der[0] != 0x30:
+        return None
+    content = read_tlv(der, 0)[1]
+    out, off = [], 0
+    while off < len(content):
+        tag, body, off = read_tlv(content, off)
+        out.append((tag, body))
+    return out
+
+
+def _der_tlv(tag, content):
+    if len(content) < 0x80:
+        return bytes([tag, len(content)]) + content
+    return bytes([tag, 0x81, len(content)]) + content
+
+
+def _ec_private_key_b64(v):
+    """Mihomo wants base64 SEC1 DER with the curve OID present.
+
+    A PKCS#8 wrapper is unwrapped; the SEC1 form inside it omits
+    the curve OID and Mihomo's x509.ParseECPrivateKey rejects
+    that ("unknown elliptic curve"), so the prime256v1 OID is
+    re-inserted as the [0] parameters element when missing.
+    """
+    t = _pem_b64(v)
+    try:
+        der = _b64d(t)
+        kids = _der_children(der)
+        if kids and len(kids) >= 3 and kids[1][0] == 0x30 \
+                and kids[2][0] == 0x04:
+            der = kids[2][1]
+            kids = _der_children(der)
+        if kids and len(kids) >= 2 and kids[1][0] == 0x04 \
+                and all(tag != 0xA0 for tag, _ in kids):
+            oid = bytes([0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE,
+                         0x3D, 0x03, 0x01, 0x07])
+            parts = []
+            for i, (tag, body) in enumerate(kids):
+                parts.append(_der_tlv(tag, body))
+                if i == 1:
+                    parts.append(_der_tlv(0xA0, oid))
+            der = _der_tlv(0x30, b"".join(parts))
+        return base64.b64encode(der).decode()
+    except Exception:
+        return t
+
+
+def _parse_warp_masque_account(doc):
+    """WARP MASQUE account JSON -> one Mihomo masque node.
+
+    Account fields (license/id/access_token) never enter the
+    product; only connection fields are carried over. The main
+    endpoint wins; endpoint_h2_* is the HTTP/2 fallback and is
+    used (network: h2) only when no main endpoint is present.
+    """
+    if not isinstance(doc, dict) or not doc.get("private_key") \
+            or not (doc.get("endpoint_pub_key")
+                    or doc.get("endpoint_v4")):
+        return None
+    server = str(doc.get("endpoint_v4")
+                 or doc.get("endpoint_v6") or "").strip()
+    network = None
+    if not server:
+        server = str(doc.get("endpoint_h2_v4")
+                     or doc.get("endpoint_h2_v6") or "").strip()
+        if server:
+            network = "h2"
+    if not server or not doc.get("endpoint_pub_key"):
+        return None
+    try:
+        port = int(doc.get("port") or doc.get("endpoint_port")
+                   or 443)
+    except (TypeError, ValueError):
+        port = 443
+    m6 = re.fullmatch(r"\[(.+)\]:(\d+)", server)
+    m4 = re.fullmatch(r"([^:]+):(\d+)", server)
+    if m6:
+        server, port = m6.group(1), int(m6.group(2))
+    elif m4:
+        server, port = m4.group(1), int(m4.group(2))
+    node = {"name": "WARP MASQUE", "type": "masque",
+            "server": server, "port": port,
+            "private-key": _ec_private_key_b64(doc["private_key"]),
+            "public-key": _pem_b64(doc["endpoint_pub_key"]),
+            "udp": True}
+    try:
+        node["mtu"] = int(doc.get("mtu") or 1280)
+    except (TypeError, ValueError):
+        node["mtu"] = 1280
+    if network:
+        node["network"] = network
+    if doc.get("ipv4"):
+        v = str(doc["ipv4"]).strip()
+        node["ip"] = v if "/" in v else v + "/32"
+    if doc.get("ipv6"):
+        v = str(doc["ipv6"]).strip()
+        node["ipv6"] = v if "/" in v else v + "/128"
+    return _wg_normalize(node)
 
 
 def parse_uri(line):
@@ -818,6 +980,9 @@ def _classify_text(text, depth=0):
     if text.startswith("{"):
         try:
             doc = json.loads(text)
+            masque_node = _parse_warp_masque_account(doc)
+            if masque_node:
+                return [masque_node]
             if isinstance(doc, dict) and (doc.get("outbounds")
                                           or doc.get("endpoints")):
                 leaves = [o for o in doc.get("outbounds") or []
@@ -1762,24 +1927,46 @@ PUBDNS_IPS = [
 ]
 OLD_AUTO = "♻️ 自动选择"
 TEST_URL = "https://www.gstatic.com/generate_204"
-CLASH_DNS = {
-    "enable": True,
-    "ipv6": False,
-    "enhanced-mode": "fake-ip",
-    "fake-ip-range": "198.18.0.1/16",
-    "fake-ip-filter": ["*.lan", "*.local", "localhost.ptlogin2.qq.com"],
-    "respect-rules": True,
-    "default-nameserver": ["223.5.5.5", "119.29.29.29"],
-    "proxy-server-nameserver": ["223.5.5.5", "119.29.29.29"],
-    "nameserver": ["https://cloudflare-dns.com/dns-query#默认代理",
-                   "https://dns.google/dns-query#默认代理"],
-    "nameserver-policy": {
-        "geosite:cn": ["https://dns.alidns.com/dns-query",
-                       "https://doh.pub/dns-query"],
-        "geosite:geolocation-!cn": ["https://cloudflare-dns.com/dns-query#默认代理",
-                                    "https://dns.google/dns-query#默认代理"],
-    },
-}
+# Fallback DNS when clash-base.json is missing: mirrors the
+# skeleton's dual-stack DNS (IPv6 on, fake-ip v6 range,
+# fake-ip-disable-mapping pinned false) so the backup path
+# never ships a weaker posture than the main paths.
+CLASH_DNS = {'enable': True,
+ 'ipv6': True,
+ 'use-hosts': True,
+ 'cache-algorithm': 'arc',
+ 'prefer-h3': False,
+ 'use-system-hosts': True,
+ 'enhanced-mode': 'fake-ip',
+ 'fake-ip-range': '198.18.0.1/15',
+ 'fake-ip-range6': '2001:2::1/48',
+ 'fake-ip-disable-mapping': False,
+ 'fake-ip-filter': ['rule-set:private',
+                    'rule-set:fakeip_filter',
+                    'rule-set:geolocation-cn',
+                    'rule-set:googlefcm'],
+ 'default-nameserver': ['https://223.5.5.5/dns-query#DIRECT',
+                        'https://1.12.12.12/dns-query#DIRECT',
+                        'https://[2400:3200::1]/dns-query#DIRECT',
+                        'https://[2402:4e00::]/dns-query#DIRECT'],
+ 'proxy-server-nameserver': ['https://223.5.5.5/dns-query#DIRECT',
+                             'https://doh.pub/dns-query#DIRECT',
+                             'https://[2400:3200::1]/dns-query#DIRECT',
+                             'https://[2402:4e00::]/dns-query#DIRECT'],
+ 'nameserver': ['https://cloudflare-dns.com/dns-query#默认代理',
+                'https://dns.google/dns-query#默认代理',
+                'https://[2606:4700:4700::1111]/dns-query#默认代理',
+                'https://[2001:4860:4860::8888]/dns-query#默认代理'],
+ 'nameserver-policy': {'rule-set:cn': ['https://223.5.5.5/dns-query#DIRECT',
+                                       'https://1.12.12.12/dns-query#DIRECT',
+                                       'https://[2400:3200::1]/dns-query#DIRECT',
+                                       'https://[2402:4e00::]/dns-query#DIRECT']},
+ 'direct-nameserver': ['https://223.5.5.5/dns-query#DIRECT',
+                       'https://1.12.12.12/dns-query#DIRECT',
+                       'https://[2400:3200::1]/dns-query#DIRECT',
+                       'https://[2402:4e00::]/dns-query#DIRECT'],
+ 'fake-ip-filter-mode': 'blacklist',
+ 'respect-rules': False}
 
 
 # --- Bundled base configuration -------------------------------------------
@@ -1834,7 +2021,7 @@ SB_OVERLAY = {
     "webrtcProtect": True,
     "disableQuic": True,
     "excludeCnQuic": True,
-    "disableIpv6": True,
+    "disableIpv6": False,
     "dnsProtect": True,
     "strictRoute": True,
 }
@@ -3274,7 +3461,8 @@ def _plain_text_local(target, items, sink=None,
     # backend cannot parse them, the native renderer can.
     low = (items or "").lower()
     has_wg = ("[interface]" in low or "type: wireguard" in low
-              or "type: masque" in low)
+              or "type: masque" in low
+              or "endpoint_pub_key" in low)
     has_http = False
     for p in parts:
         if "[interface]" in p.lower():
@@ -3911,7 +4099,7 @@ footer a{color:#5eead4}
 <div class="hero-badge">SUBSCRIPTION CONVERTER · VPS端</div>
 <h1>订阅转换</h1>
 <p class="sub">把节点、订阅转成客户端能直接用的订阅链接，支持普通转换与链式代理。</p>
-<p class="note" style="text-align:center">支持输入：Shadowsocks、VMess、VLESS、Trojan、Hysteria2、TUIC、AnyTLS、Snell、GOST Relay、HTTP(S) 端点、WireGuard / WARP（.conf 或 wireguard:// 链接）、MASQUE（Mihomo YAML 节点，仅输出 Mihomo）；也可整块粘贴 Clash YAML、sing-box JSON、base64 订阅。Quantumult X 不支持 WireGuard / MASQUE。</p>
+<p class="note" style="text-align:center">支持输入：Shadowsocks、VMess、VLESS、Trojan、Hysteria2、TUIC、AnyTLS、Snell、GOST Relay、HTTP(S) 端点、WireGuard / WARP（.conf 或 wireguard:// 链接）、MASQUE（Mihomo YAML 节点或 WARP MASQUE 账号 JSON，仅输出 Mihomo）；也可整块粘贴 Clash YAML、sing-box JSON、base64 订阅。Quantumult X 不支持 WireGuard / MASQUE。</p>
 </header>
 
 <div class="card">
@@ -3987,7 +4175,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.28 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.29 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -4224,7 +4412,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.28";
+  var CURVER="1.3.29";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
