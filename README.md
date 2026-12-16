@@ -152,18 +152,19 @@ Notes:
   main endpoint is present); account fields
   (`license`/`id`/`access_token`) never enter the output.
 - MASQUE as a chain exit defaults to `network: h2`
-  (CONNECT-IP over HTTP/2, TCP through the entry hop). The QUIC
-  form needs the entry to forward UDP to the WARP endpoint on
-  port 443, which many entries cannot do (Vision blocks
-  UDP/443, XUDP datagram limits close the QUIC transport) —
-  the tunnel then dies with "use of closed network
-  connection". An explicit `network:` in a YAML node is
-  respected; plain (non-chain) conversion keeps the QUIC
-  default.
+  (CONNECT-IP over HTTP/2, TCP through the entry hop). An
+  explicit `network:` in a YAML node is respected; plain
+  (non-chain) conversion keeps the QUIC default.
 - WireGuard nodes can sit in either chain tier: Mihomo chains via
   `dialer-proxy`, sing-box via endpoint `detour`, Surge via
-  `underlying-proxy`, Loon via its Chain policy. The front hop
-  must carry UDP for the WireGuard handshake.
+  `underlying-proxy`, Loon via its Chain policy.
+- Chain groups mirror AngelaMihomo: 默认代理 first, then the
+  visible 链式落地 and 链式入口 select groups (each defaults
+  to its hidden auto subgroup, with the tier's nodes manually
+  selectable), policy groups after, region groups last. Exit
+  nodes dial through the 链式入口 group (`dialer-proxy` /
+  `detour`; Surge `underlying-proxy`, Loon Chain, Quantumult X
+  `via-server`).
 - Quantumult X has no WireGuard/MASQUE syntax; such nodes are
   skipped there (with a comment in the output) rather than
   emitted as broken lines.
@@ -178,6 +179,12 @@ Notes:
   are kept only as an internal fallback for compatibility.
 
 ## 5. Chain builder (core algorithm)
+
+> Historical design record (2026-10). The current chain shape
+> is the AngelaMihomo-aligned grouping described under
+> "Supported protocols" above: visible 链式落地 / 链式入口
+> select groups with hidden auto subgroups, 默认代理 first,
+> region groups last, exit nodes dialing through 链式入口.
 
 Input: entry node list E and exit node list X (already converted to the
 target intermediate format). Output: one complete client configuration.
@@ -731,14 +738,16 @@ sing-box JSON（含 WireGuard `endpoints`）、整块 WireGuard `.conf`
   `network: h2` 使用）；账号字段（`license`/`id`/`access_token`）
   不进产物。
 - MASQUE 作链式出口时默认 `network: h2`（CONNECT-IP 走 HTTP/2，
-  TCP 经入口）。QUIC 形态要求入口把 UDP 转发到 WARP 端点 443
-  端口，很多入口做不到（Vision 挡 UDP/443、XUDP 数据报上限会
-  关掉 QUIC 传输），隧道随即以「use of closed network
-  connection」断开。YAML 节点里显式写的 `network:` 予以保留；
+  TCP 经入口）。YAML 节点里显式写的 `network:` 予以保留；
   普通转换保持 QUIC 默认。
 - WireGuard 节点可放链式任一层：Mihomo 用 `dialer-proxy`、
   sing-box 用 endpoint `detour`、Surge 用 `underlying-proxy`、
-  Loon 用 Chain 策略。前置一跳须能承载 UDP，WireGuard 握手才通。
+  Loon 用 Chain 策略。
+- 链式分组与 AngelaMihomo 一致：默认代理第一，其后是可见的
+  链式落地与链式入口 select 组（各默认其隐藏自动子组，本层
+  节点可手动选），策略组居中，地区组最后。出口节点经链式
+  入口组拨号（`dialer-proxy` / `detour`；Surge
+  `underlying-proxy`、Loon Chain、Quantumult X `via-server`）。
 - Quantumult X 没有 WireGuard/MASQUE 语法，这类节点在那边跳过
   （产物里带注释说明），不输出坏行。
 

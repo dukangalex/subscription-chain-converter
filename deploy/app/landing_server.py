@@ -2531,6 +2531,25 @@ def _default_group_first(groups, key):
     return groups
 
 
+def _chain_group_order(groups, key):
+    """Chain group order, AngelaMihomo style (2026-12-15):
+    默认代理 first, then the visible 链式落地 and 链式入口
+    select groups (each followed by its hidden auto subgroup),
+    then the remaining functional / policy groups in their
+    existing order, region groups last (callers append them
+    before calling). 链式入口 is a visible group: the entry
+    hop can be picked manually or left on its auto subgroup,
+    mirroring 链式落地."""
+    front = []
+    for name in ("默认代理", EXIT_AUTO, EXIT_AUTO_SUB,
+                 ENTRY_AUTO, ENTRY_AUTO_SUB):
+        for i, g in enumerate(groups):
+            if g.get(key) == name:
+                front.append(groups.pop(i))
+                break
+    return front + groups
+
+
 def _chain_region_groups_clash(entry_names):
     """Entry-side region groups for a chain build, as in the app:
     a hidden url-test auto subgroup (first member = the region's
@@ -2713,7 +2732,10 @@ def _align_fallback_clash(groups, entry_names):
         ds = g.get("default-selected")
         if ds is not None and ds not in (g.get("proxies") or []):
             g.pop("default-selected", None)
-    return _default_group_first(groups + region_groups, "name")
+    for g in groups:
+        if g.get("name") == ENTRY_AUTO:
+            g.pop("hidden", None)
+    return _chain_group_order(groups + region_groups, "name")
 
 
 def _align_fallback_singbox(outbounds, entry_names):
@@ -2763,7 +2785,7 @@ def _align_fallback_singbox(outbounds, entry_names):
                 o["default"] = o["outbounds"][0]
             else:
                 o.pop("default", None)
-    return _default_group_first(outbounds + region_groups, "tag")
+    return _chain_group_order(outbounds + region_groups, "tag")
 
 
 def _sb_leaf_fix(o):
@@ -2846,8 +2868,9 @@ def _own_clash_chain(eprox, xprox, origin=None):
             ds = g.get("default-selected")
             if ds is not None and ds not in (g.get("proxies") or []):
                 g.pop("default-selected", None)
-        # Region groups rank last, 默认代理 first (2026-12-14).
-        sk["proxy-groups"] = _default_group_first(
+        # Chain order: 默认代理, 链式落地, 链式入口, regions
+        # last (2026-12-15).
+        sk["proxy-groups"] = _chain_group_order(
             groups + region_groups, "name")
         return (yaml.safe_dump(sk, allow_unicode=True, sort_keys=False),
                 "text/yaml; charset=utf-8")
@@ -2894,9 +2917,10 @@ def _own_singbox_chain(enodes, xnodes, origin=None):
             out.append(o)
         region_groups, plan = _chain_region_groups_singbox(en)
         _inject_chain_regions_singbox(out, plan)
-        # Region pairs rank last, 默认代理 first (2026-12-14).
+        # Chain order: 默认代理, 链式落地, 链式入口, regions
+        # last (2026-12-15).
         out.extend(region_groups)
-        sk["outbounds"] = _default_group_first(out, "tag")
+        sk["outbounds"] = _chain_group_order(out, "tag")
         return (json.dumps(sk, ensure_ascii=False, indent=2),
                 "application/json; charset=utf-8")
     except Exception as e:
@@ -3231,7 +3255,7 @@ def _clashbase_chain(eprox, xprox):
         return None
     groups = out.setdefault("proxy-groups", [])
     groups.append({"name": ENTRY_AUTO, "type": "select",
-                    "empty-fallback": "REJECT", "hidden": True,
+                    "empty-fallback": "REJECT",
                     "proxies": [ENTRY_AUTO_SUB] + list(entry_names)})
     groups.append({"name": ENTRY_AUTO_SUB, "type": "url-test",
                     "url": TEST_URL, "interval": 180, "tolerance": 200, "lazy": False, "timeout": 5000, "max-failed-times": 3,
@@ -3605,7 +3629,7 @@ def _merge_clash_impl(entry_items, exit_items, origin=None,
     _en = [emap[p["name"]] for p in eprox]
     _xn = [xmap[p["name"]] for p in xprox]
     groups.append({"name": ENTRY_AUTO, "type": "select",
-                   "empty-fallback": "REJECT", "hidden": True,
+                   "empty-fallback": "REJECT",
                    "proxies": [ENTRY_AUTO_SUB] + _en})
     groups.append({"name": ENTRY_AUTO_SUB, "proxies": _en,
                    "hidden": True, **urltest})
@@ -4192,7 +4216,7 @@ footer a{color:#5eead4}
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.30 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.31 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -4429,7 +4453,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.30";
+  var CURVER="1.3.31";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}

@@ -1069,12 +1069,12 @@ function assembleSurge(entries, exits) {
     ...plan.selectNames, ...(entries ? en : xn),
   ].join(", "));
   if (entries) {
-    lines.push(`${ENTRY_AUTO_SUB} = url-test, ${en.join(", ")}, ` +
-      `url=${TEST_URL}, interval=180, tolerance=200`);
-    lines.push(`${ENTRY_AUTO} = select, ${ENTRY_AUTO_SUB}, ${en.join(", ")}`);
     lines.push(`${EXIT_AUTO_SUB} = url-test, ${xn.join(", ")}, ` +
       `url=${TEST_URL}, interval=180, tolerance=200`);
     lines.push(`${EXIT_AUTO} = select, ${EXIT_AUTO_SUB}, ${xn.join(", ")}`);
+    lines.push(`${ENTRY_AUTO_SUB} = url-test, ${en.join(", ")}, ` +
+      `url=${TEST_URL}, interval=180, tolerance=200`);
+    lines.push(`${ENTRY_AUTO} = select, ${ENTRY_AUTO_SUB}, ${en.join(", ")}`);
   }
   const pool = entries ? en : xn;
   lines.push(`${AUTO_GROUP} = url-test, ${pool.join(", ")}, ` +
@@ -1124,12 +1124,12 @@ function assembleLoon(entries, exits) {
     ...plan.selectNames, ...(entries ? en : xn),
   ].join(","));
   if (entries) {
-    lines.push(`${ENTRY_AUTO_SUB} = url-test,${en.join(",")},` +
-      `url=${TEST_URL},interval=180,tolerance=200`);
-    lines.push(`${ENTRY_AUTO} = select,${ENTRY_AUTO_SUB},${en.join(",")}`);
     lines.push(`${EXIT_AUTO_SUB} = url-test,${xn.join(",")},` +
       `url=${TEST_URL},interval=180,tolerance=200`);
     lines.push(`${EXIT_AUTO} = select,${EXIT_AUTO_SUB},${xn.join(",")}`);
+    lines.push(`${ENTRY_AUTO_SUB} = url-test,${en.join(",")},` +
+      `url=${TEST_URL},interval=180,tolerance=200`);
+    lines.push(`${ENTRY_AUTO} = select,${ENTRY_AUTO_SUB},${en.join(",")}`);
   }
   const pool = entries ? en : xn;
   lines.push(`${AUTO_GROUP} = url-test,${pool.join(",")},` +
@@ -1172,12 +1172,12 @@ function assembleQuanx(entries, exits) {
     ...plan.selectNames, ...(entries ? en : xn),
   ].join(", "));
   if (entries) {
-    lines.push(`url-latency-benchmark=${ENTRY_AUTO_SUB}, ${en.join(", ")}, ` +
-      "check-interval=180, tolerance=200");
-    lines.push(`static=${ENTRY_AUTO}, ${ENTRY_AUTO_SUB}, ${en.join(", ")}`);
     lines.push(`url-latency-benchmark=${EXIT_AUTO_SUB}, ${xn.join(", ")}, ` +
       "check-interval=180, tolerance=200");
     lines.push(`static=${EXIT_AUTO}, ${EXIT_AUTO_SUB}, ${xn.join(", ")}`);
+    lines.push(`url-latency-benchmark=${ENTRY_AUTO_SUB}, ${en.join(", ")}, ` +
+      "check-interval=180, tolerance=200");
+    lines.push(`static=${ENTRY_AUTO}, ${ENTRY_AUTO_SUB}, ${en.join(", ")}`);
   }
   const pool = entries ? en : xn;
   lines.push(`url-latency-benchmark=${AUTO_GROUP}, ${pool.join(", ")}, ` +
