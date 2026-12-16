@@ -185,38 +185,17 @@ Notes:
   the exit single-hop. V2Ray share links cannot express a chain
   at all, so a V2Ray chain link degrades to the exit tier's
   plaintext link set and the entry tier does not participate.
-- **NAT64 segment (chain only, pure-IPv6 WireGuard exit only):**
-  when a chain exit is a WireGuard node whose allowed-ips are
-  only IPv6 (e.g. only `::/0`) or whose tunnel addresses are
-  only IPv6, the exit cannot carry IPv4, so the generated
-  config adds an explicit exit-side NAT64 segment for that exit
-  (any one such exit triggers the rule segment; the node fields
-  are added only to the pure-IPv6 WireGuard exits; dual-stack
-  WireGuard exits never trigger it). Clash: the exit gets
-  `remote-dns-resolve: true` and `dns:` set to the Google +
-  Cloudflare public DNS64 addresses
-  (`2001:4860:4860::6464`, `2606:4700:4700::64`,
-  `2001:4860:4860::64`, `2606:4700:4700::6400`, bare IPs raced
-  by the core, never in the global nameserver list),
-  `64:ff9b::/96` appended to its allowed-ips, and
-  `IP-CIDR6,64:ff9b::/96,链式落地,no-resolve` inserted at the
-  head of the rules, ahead of the direct-class rules. sing-box:
-  a `dns-nat64` UDP DNS64 server detoured through that WG
-  endpoint tag, a DNS rule sending non-CN AAAA queries to it
-  ahead of the fakeip rule (CN AAAA keeps dns-cn6), the same
-  `64:ff9b::/96` route rule to 链式落地 ahead of the
-  direct-class rules, and `64:ff9b::/96` appended to the
-  endpoint's allowed_ips. Visibility, not silence: DNS queries
-  for chained names go to the Google / Cloudflare public DNS64
-  service, and the third-party NAT64 gateway on the exit side
-  sees the connection metadata (destination and timing) of the
-  translated IPv4 traffic. A non-WireGuard pure-IPv6 exit gets
-  no segment: its IPv4 side does not connect and never falls
-  back to the entry hop; literal IPv4 addresses do not connect
-  through a pure-IPv6 exit either. To turn NAT64 off, delete
-  the exit node's `dns` / `remote-dns-resolve` fields and the
-  `64:ff9b::/96` rule and allowed-ips entry, or switch to a
-  dual-stack WireGuard exit.
+- **No public NAT64 (chain):** the generated config injects
+  no public DNS64/NAT64 segment. A pure-IPv6 exit reaches
+  IPv4 destinations only through its own NAT64; the node's
+  own NAT64 fields (`dns`, `remote-dns-resolve`, a
+  `64:ff9b::/96` entry in `allowed-ips` / `allowed_ips`,
+  ...) are preserved exactly as provided, never stripped
+  or rewritten. Without an exit-side NAT64 of its own, the
+  IPv4 side of a pure-IPv6 exit does not connect --
+  fail-closed, never a fallback to the entry hop; literal
+  IPv4 addresses do not connect through a pure-IPv6 exit
+  either.
 
 ## 4. Plain conversion
 
@@ -812,30 +791,14 @@ sing-box JSON（含 WireGuard `endpoints`）、整块 WireGuard `.conf`
   （Chain 策略）才是真链式，单独选中「链式落地」会绕过入口、
   只走出口单跳。V2Ray 分享链接表达不了链式，V2Ray 链式链接
   降级为出口节点的明文链接集，入口不参与。
-- **NAT64 段（仅链式、仅纯 IPv6 WireGuard 出口触发）**：链式
-  出口是 WireGuard 且 allowed-ips 仅 IPv6（如仅 `::/0`）或
-  隧道地址仅 IPv6 时，该出口带不了 IPv4，生成配置会为它加
-  显式的出口侧 NAT64 段（任一纯 IPv6 WG 出口触发规则段，
-  节点字段只加在纯 IPv6 WG 出口上；双栈 WG 出口不触发）。
-  Clash：出口加 `remote-dns-resolve: true`，`dns:` 设为
-  Google + Cloudflare 公共 DNS64 裸 IP 竞速
-  （`2001:4860:4860::6464`、`2606:4700:4700::64`、
-  `2001:4860:4860::64`、`2606:4700:4700::6400`，不进全局
-  nameserver），allowed-ips 追加 `64:ff9b::/96`，rules 头部
-  直连类规则之前插入
-  `IP-CIDR6,64:ff9b::/96,链式落地,no-resolve`。sing-box：
-  新增 `dns-nat64` UDP DNS64 服务器，detour 指向该 WG
-  endpoint tag；DNS 规则让非 CN 的 AAAA 查询走 DNS64（排在
-  fakeip 规则之前，CN 的 AAAA 仍走 dns-cn6）；route rules
-  头部直连类之前插入 `64:ff9b::/96` 到链式落地的规则；
-  endpoint allowed_ips 追加 `64:ff9b::/96`。可见性显式、
-  不静默：链式域名的 DNS 查询发往 Google / Cloudflare 公共
-  DNS64，出口侧第三方 NAT64 网关可见被翻译的 IPv4 连接
-  元数据（目标地址与时序）。非 WireGuard 的纯 IPv6 出口不加
-  段：IPv4 不通且不回落入口，IP 字面量 IPv4 也不通。关闭
-  方法：删掉出口节点上的 `dns` / `remote-dns-resolve` 与
-  `64:ff9b::/96` 规则及 allowed-ips 条目，或换双栈
-  WireGuard 出口。
+- **不带公共 NAT64（链式）**：生成配置不注入公共
+  DNS64/NAT64 段。纯 IPv6 出口接 IPv4 目标只靠出口自带
+  的 NAT64；节点自身的 NAT64 字段（`dns`、
+  `remote-dns-resolve`、`allowed-ips` / `allowed_ips`
+  里的 `64:ff9b::/96` 等）原样保留，不删除不改写。出口
+  没有自有 NAT64 时，纯 IPv6 出口的 IPv4 就不通——
+  fail-closed，绝不回落入口；IP 字面量 IPv4 经纯 IPv6
+  出口同样不通。
 
 ## 4. 普通转换
 

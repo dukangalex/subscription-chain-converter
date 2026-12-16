@@ -2933,21 +2933,12 @@ def _own_singbox_chain(enodes, xnodes, origin=None):
 
 # ------------------------------------------------- true-chain alignment
 # The chain is entry -> exit for every protocol family: IPv4 never
-# bypasses the entry hop. A pure-IPv6 WireGuard exit (allowed-ips
-# only IPv6, e.g. only ::/0, or tunnel addresses only IPv6) cannot
-# carry IPv4 at all, so chain builds add an exit-side NAT64 segment
-# for exactly those exits: DNS64 synthesis (Google + Cloudflare
-# public DNS64, bare IPs, raced by the core) maps IPv4 destinations
-# into 64:ff9b::/96, which routes through 链式落地 and is translated
-# by the third-party NAT64 gateway on the exit side. Dual-stack WG
-# exits and non-WG exits get no segment; without a usable NAT64
-# gateway the IPv4 side simply does not connect — it never falls
-# back to the entry hop or to direct. The segment is explicit in
-# the output (node dns / remote-dns-resolve, the 64:ff9b::/96 rule
-# and allowed-ips entry) and removable by hand; see README.
-NAT64_PREFIX = "64:ff9b::/96"
-DNS64_SERVERS = ["2001:4860:4860::6464", "2606:4700:4700::64",
-                 "2001:4860:4860::64", "2606:4700:4700::6400"]
+# bypasses the entry hop. No public DNS64/NAT64 segment is
+# injected: a pure-IPv6 exit reaches IPv4 destinations only
+# through its own NAT64 (the node's own dns / remote-dns-resolve /
+# allowed-ips fields are preserved untouched); without one the
+# IPv4 side simply does not connect -- fail-closed, never a
+# fallback to the entry hop or to direct.
 # Policy groups whose skeleton default-selected names a region
 # (Claude/AI/EHentai -> 美国, TikTok/Crypto -> 日本). In a chain
 # build the region groups are entry-side, so preselecting one
@@ -2956,40 +2947,6 @@ DNS64_SERVERS = ["2001:4860:4860::6464", "2606:4700:4700::64",
 # preselection (the mark passes below only run on chain builds).
 _REGION_PRESELECT_GROUPS = ("Claude", "ClaudeAI", "AI", "TikTok",
                             "Crypto", "EHentai")
-
-
-def _cidr_is_v6(value):
-    return ":" in str(value or "")
-
-
-def _wg_pure_v6_clash(p):
-    """Pure-IPv6 WireGuard proxy (Mihomo shape): allowed-ips only
-    IPv6, or tunnel address only IPv6. Dual-stack (an IPv4
-    allowed range and an IPv4 address) never triggers."""
-    allowed = []
-    if isinstance(p.get("allowed-ips"), list):
-        allowed += [str(x) for x in p["allowed-ips"]]
-    for peer in p.get("peers") or []:
-        if isinstance(peer, dict) \
-                and isinstance(peer.get("allowed-ips"), list):
-            allowed += [str(x) for x in peer["allowed-ips"]]
-    if allowed and all(_cidr_is_v6(x) for x in allowed):
-        return True
-    return bool(p.get("ipv6")) and not p.get("ip")
-
-
-def _wg_pure_v6_singbox(ep):
-    """Pure-IPv6 WireGuard endpoint (sing-box shape), twin of
-    _wg_pure_v6_clash."""
-    allowed = []
-    for peer in ep.get("peers") or []:
-        if isinstance(peer, dict) \
-                and isinstance(peer.get("allowed_ips"), list):
-            allowed += [str(x) for x in peer["allowed_ips"]]
-    if allowed and all(_cidr_is_v6(x) for x in allowed):
-        return True
-    addrs = [str(x) for x in ep.get("address") or []]
-    return bool(addrs) and all(_cidr_is_v6(x) for x in addrs)
 
 
 def _mark_chain_groups_clash(cfg):
@@ -3004,7 +2961,7 @@ def _mark_chain_groups_clash(cfg):
     region-preselected policy groups preselect 默认代理, 远控工具
     defaults to DIRECT with no 链式落地 member, entry proxies
     lose any source dialer-proxy, exit proxies lose ip-version,
-    and pure-IPv6 WireGuard exits gain the NAT64 segment."""
+    Exit NAT64 fields of the node itself are kept as-is."""
     groups = cfg.get("proxy-groups") or []
     chain_params = {"url": TEST_URL, "interval": 180, "tolerance": 200,
                     "lazy": False, "timeout": 5000, "max-failed-times": 3}
@@ -3032,7 +2989,6 @@ def _mark_chain_groups_clash(cfg):
                             if m != EXIT_AUTO]
             if "DIRECT" in g["proxies"]:
                 g["default-selected"] = "DIRECT"
-    pure_wg_exits = []
     for p in cfg.get("proxies") or []:
         if not isinstance(p, dict):
             continue
@@ -3040,41 +2996,10 @@ def _mark_chain_groups_clash(cfg):
             # Exit proxy: ip-version would let the core pick a
             # family the exit cannot carry; the exit decides.
             p.pop("ip-version", None)
-            if str(p.get("type") or "").lower() == "wireguard" \
-                    and _wg_pure_v6_clash(p):
-                pure_wg_exits.append(p)
         else:
             # Entry (or built-in) proxy: a source dialer-proxy
             # would add an unlisted hop ahead of the entry.
             p.pop("dialer-proxy", None)
-    if pure_wg_exits:
-        for p in pure_wg_exits:
-            p["remote-dns-resolve"] = True
-            p["dns"] = list(DNS64_SERVERS)
-            peers = [peer for peer in p.get("peers") or []
-                     if isinstance(peer, dict)]
-            if peers:
-                for peer in peers:
-                    allowed = peer.get("allowed-ips")
-                    if not isinstance(allowed, list):
-                        allowed = ["::/0"]
-                        peer["allowed-ips"] = allowed
-                    if NAT64_PREFIX not in allowed:
-                        allowed.append(NAT64_PREFIX)
-            allowed = p.get("allowed-ips")
-            if isinstance(allowed, list):
-                if NAT64_PREFIX not in allowed:
-                    allowed.append(NAT64_PREFIX)
-            elif not peers:
-                p["allowed-ips"] = ["::/0", NAT64_PREFIX]
-        rules = cfg.setdefault("rules", [])
-        nat64_rule = "IP-CIDR6,%s,%s,no-resolve" % (NAT64_PREFIX,
-                                                   EXIT_AUTO)
-        if nat64_rule not in rules:
-            # Head of the rule list, ahead of the direct-class
-            # (private/CN) rules, so synthesized addresses can
-            # never be captured by a direct rule.
-            rules.insert(0, nat64_rule)
     return cfg
 
 
@@ -3102,8 +3027,8 @@ def _mark_chain_groups_singbox(cfg):
     defaults to direct with no 链式落地 member, no ip_version:6
     reject rule survives (IPv6 is never blanket-rejected; the
     chain carries it entry -> exit like IPv4), the unreferenced
-    dns-remote6 server is dropped, and pure-IPv6 WireGuard exit
-    endpoints gain the NAT64 segment. Entry detour stripping
+    dns-remote6 server is dropped. Exit NAT64 fields of the
+    endpoint itself are kept as-is. Entry detour stripping
     already happens at assembly on every path and stays."""
     route = cfg.get("route") or {}
     if isinstance(route.get("rules"), list):
@@ -3151,74 +3076,6 @@ def _mark_chain_groups_singbox(cfg):
                               if m != EXIT_AUTO]
             if "direct" in o["outbounds"]:
                 o["default"] = "direct"
-    pure_wg_exits = [
-        ep for ep in cfg.get("endpoints") or []
-        if isinstance(ep, dict)
-        and str(ep.get("type") or "").lower() == "wireguard"
-        and ep.get("detour") == ENTRY_AUTO
-        and _wg_pure_v6_singbox(ep)]
-    if pure_wg_exits:
-        for ep in pure_wg_exits:
-            for peer in ep.get("peers") or []:
-                if not isinstance(peer, dict):
-                    continue
-                allowed = peer.get("allowed_ips")
-                if not isinstance(allowed, list):
-                    allowed = ["::/0"]
-                    peer["allowed_ips"] = allowed
-                if NAT64_PREFIX not in allowed:
-                    allowed.append(NAT64_PREFIX)
-        # DNS64 segment, closest sing-box-stable shape: one UDP
-        # DNS64 server per pure-IPv6 exit, detoured through that
-        # WG endpoint tag (so the query itself rides entry ->
-        # exit; sing-box has no multi-server racing equivalent
-        # of the Mihomo dns list, so the first Google DNS64
-        # address is the upstream), plus a DNS rule sending
-        # non-CN AAAA queries to it ahead of the fakeip rule —
-        # synthesized 64:ff9b::/96 answers then route through
-        # 链式落地 below. CN AAAA keeps its dns-cn6 rule ahead
-        # of this one; A queries keep fakeip.
-        dns = cfg.setdefault("dns", {})
-        servers = dns.setdefault("servers", [])
-        existing = {s.get("tag") for s in servers
-                    if isinstance(s, dict)}
-        for i, ep in enumerate(pure_wg_exits):
-            tag = "dns-nat64" if i == 0 else "dns-nat64-%d" % (i + 1)
-            if tag not in existing:
-                servers.append({
-                    "type": "udp", "tag": tag,
-                    "server": DNS64_SERVERS[0], "server_port": 53,
-                    "detour": ep.get("tag")})
-        drules = dns.setdefault("rules", [])
-        if not any(isinstance(r, dict)
-                   and r.get("server") == "dns-nat64"
-                   for r in drules):
-            nat64_drule = {"query_type": ["AAAA"],
-                           "server": "dns-nat64"}
-            fake_idx = next(
-                (i for i, r in enumerate(drules)
-                 if isinstance(r, dict)
-                 and r.get("server") == "dns-fakeip"),
-                len(drules))
-            drules.insert(fake_idx, nat64_drule)
-        route = cfg.setdefault("route", {})
-        rrules = route.setdefault("rules", [])
-        if not any(isinstance(r, dict)
-                   and NAT64_PREFIX in (r.get("ip_cidr") or [])
-                   for r in rrules):
-            nat64_rrule = {"ip_cidr": [NAT64_PREFIX],
-                           "outbound": EXIT_AUTO}
-            # Head of the route rules, ahead of the direct-class
-            # (private/CN) rules; the leading sniff/hijack and
-            # clash-mode action rules keep their place.
-            direct_idx = next(
-                (i for i, r in enumerate(rrules)
-                 if isinstance(r, dict)
-                 and (r.get("outbound") == "直连"
-                      or (r.get("outbound") == "direct"
-                          and "clash_mode" not in r))),
-                len(rrules))
-            rrules.insert(direct_idx, nat64_rrule)
     return cfg
 
 
@@ -4446,10 +4303,10 @@ footer a{color:#5eead4}
 <div class="err" id="errC"></div>
 <div class="out" id="outC"></div>
 <p class="note">生成的链接可直接当订阅地址填进客户端，每次更新都会重新按入口到出口串好。短链里的字母代表格式：/m/ Mihomo、/s/ sing-box、/v/ V2Ray、/g/ Surge、/l/ Loon、/q/ Quantumult X，同一个码改字母就能切换格式，不用重新生成；/c/ 是自适应链接：按来取订阅的客户端自动出对应格式，认不出时按生成时选的格式出。</p>
-<p class="note">链式边界明示：链式全程入口到出口，IPv4 不绕入口。Loon 必须选「⛓ 链式代理」才是真链式，单独选「链式落地」会绕过入口、只走出口单跳。V2Ray 分享链接表达不了链式，/v/ 链式链接降级为出口节点的明文链接集，入口不参与。纯 IPv6 的 WireGuard 出口（allowed-ips 仅 IPv6 或隧道地址仅 IPv6）会自动带 NAT64 段：DNS 查询发往 Google / Cloudflare 公共 DNS64，IPv4 目标经出口侧第三方 NAT64 网关翻译，网关可见连接元数据（目标地址与时序）；非 WireGuard 的纯 IPv6 出口不带此段，IPv4 不通且不回落入口，IP 字面量 IPv4 也不通。关闭 NAT64：删掉出口节点上的 dns / remote-dns-resolve 与 64:ff9b::/96 规则及 allowed-ips 条目，或换双栈 WireGuard 出口。</p>
+<p class="note">链式边界明示：链式全程入口到出口，IPv4 不绕入口。Loon 必须选「⛓ 链式代理」才是真链式，单独选「链式落地」会绕过入口、只走出口单跳。V2Ray 分享链接表达不了链式，/v/ 链式链接降级为出口节点的明文链接集，入口不参与。纯 IPv6 出口接 IPv4 目标只靠出口自带的 NAT64（节点自身的 dns / remote-dns-resolve / allowed-ips 等字段原样保留）；产物不注入公共 DNS64/NAT64，没有自有 NAT64 就不通，且不回落入口，IP 字面量 IPv4 也不通。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.32 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.33 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -4686,7 +4543,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.32";
+  var CURVER="1.3.33";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
