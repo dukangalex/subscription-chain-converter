@@ -983,6 +983,9 @@ def _classify_text(text, depth=0):
             masque_node = _parse_warp_masque_account(doc)
             if masque_node:
                 return [masque_node]
+            if isinstance(doc, dict) and doc.get("type") \
+                    and doc.get("server"):
+                return [doc]
             if isinstance(doc, dict) and (doc.get("outbounds")
                                           or doc.get("endpoints")):
                 leaves = [o for o in doc.get("outbounds") or []
@@ -999,6 +1002,15 @@ def _classify_text(text, depth=0):
     try:
         import yaml
         doc = yaml.safe_load(text)
+        if isinstance(doc, list):
+            items = [o for o in doc if isinstance(o, dict)
+                     and o.get("type") and o.get("server")]
+            if items:
+                return items
+        if isinstance(doc, dict) and doc.get("type") \
+                and doc.get("server"):
+            # Single pasted node without the proxies: wrapper.
+            return [doc]
         if isinstance(doc, dict) and doc.get("proxies"):
             return [p for p in doc["proxies"] if isinstance(p, dict)]
         if isinstance(doc, dict) and doc.get("proxy-providers") and depth < 2:
@@ -4306,7 +4318,7 @@ footer a{color:#5eead4}
 <p class="note">链式边界明示：链式全程入口到出口，IPv4 不绕入口。Loon 必须选「⛓ 链式代理」才是真链式，单独选「链式落地」会绕过入口、只走出口单跳。V2Ray 分享链接表达不了链式，/v/ 链式链接降级为出口节点的明文链接集，入口不参与。纯 IPv6 出口接 IPv4 目标只靠出口自带的 NAT64（节点自身的 dns / remote-dns-resolve / allowed-ips 等字段原样保留）；产物不注入公共 DNS64/NAT64，没有自有 NAT64 就不通，且不回落入口，IP 字面量 IPv4 也不通。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.33 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.34 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -4322,7 +4334,7 @@ function lines(id){
 }
 function itemsOf(id){
   var t=$(id).value.trim();
-  if(t && (t.charAt(0)==="{" || /(^|\n)\s*proxies\s*:/.test(t) || /\[interface\]/i.test(t))) return [t];
+  if(t && (t.charAt(0)==="{" || /(^|\n)\s*proxies\s*:/.test(t) || /\[interface\]/i.test(t) || (/\btype\s*:/.test(t) && /\bserver\s*:/.test(t)))) return [t];
   return lines(id);
 }
 function showErr(id,msg){var e=$(id);e.textContent=msg;e.style.display="block"}
@@ -4543,7 +4555,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.33";
+  var CURVER="1.3.34";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}

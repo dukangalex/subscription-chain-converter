@@ -1228,10 +1228,12 @@ function buildTextPlain(target, nodes) {
   }
   let body = TEXT_ASSEMBLERS[target](null, pairs);
   {
+    const skippedTypes = target === "quanx"
+      ? ["wireguard", "masque"] : ["masque"];
     const skipped = nodes.filter((n) =>
-      ["wireguard", "masque"].includes(nodeType(n))).length;
+      skippedTypes.includes(nodeType(n))).length;
     if (skipped) {
-      body = `# ${skipped} 个 WireGuard/MASQUE 节点 ` +
+      body = `# ${skipped} 个 ${target === "quanx" ? "WireGuard/MASQUE" : "MASQUE"} 节点 ` +
         `${TEXT_FORMAT_NAMES[target]} 不支持，已跳过\n` + body;
     }
   }
@@ -1336,10 +1338,12 @@ function textChainFromPools(target, entryPool, exitPool) {
   }
   let body = TEXT_ASSEMBLERS[target](entries, exits);
   {
+    const skippedTypes = target === "quanx"
+      ? ["wireguard", "masque"] : ["masque"];
     const skipped = [...enodes, ...xnodes].filter((n) =>
-      ["wireguard", "masque"].includes(nodeType(n))).length;
+      skippedTypes.includes(nodeType(n))).length;
     if (skipped) {
-      body = `# ${skipped} 个 WireGuard/MASQUE 节点 ` +
+      body = `# ${skipped} 个 ${target === "quanx" ? "WireGuard/MASQUE" : "MASQUE"} 节点 ` +
         `${TEXT_FORMAT_NAMES[target]} 不支持，已跳过\n` + body;
     }
   }

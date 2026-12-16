@@ -109,8 +109,9 @@ subscription URL) is normalized into a node list:
 
 Input forms: share links, subscription URLs, base64 blocks, whole
 Clash YAML, whole sing-box JSON (including WireGuard `endpoints`),
-and whole WireGuard `.conf` files (wg-quick / wgcf WARP profiles),
-mixed freely line by line.
+whole WireGuard `.conf` files (wg-quick / wgcf WARP profiles), and a
+single pasted Clash YAML node without the `proxies:` wrapper (e.g. one
+WireGuard node copied out of a Mihomo config), mixed freely.
 
 | Protocol | Mihomo | sing-box | Surge | Loon | Quantumult X | V2Ray links |
 |---|---|---|---|---|---|---|
@@ -730,7 +731,9 @@ xhttp `max-receive-buffer-per-stream` 等新字段转换不丢失。文中所有
 
 输入形态：分享链接、订阅地址、base64 整块、整块 Clash YAML、整块
 sing-box JSON（含 WireGuard `endpoints`）、整块 WireGuard `.conf`
-（wg-quick / wgcf 的 WARP 配置），可逐行任意混填。
+（wg-quick / wgcf 的 WARP 配置），以及不带 `proxies:` 头的单个
+Clash YAML 节点（如从 Mihomo 配置里复制出的一个 WireGuard 节点），
+可任意混填。
 
 | 协议 | Mihomo | sing-box | Surge | Loon | Quantumult X | V2Ray 链接 |
 |---|---|---|---|---|---|---|
