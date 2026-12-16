@@ -168,6 +168,55 @@ Notes:
 - Quantumult X has no WireGuard/MASQUE syntax; such nodes are
   skipped there (with a comment in the output) rather than
   emitted as broken lines.
+- **True chain, no family bypass:** chain traffic rides entry ->
+  exit for IPv4 and IPv6 alike; IPv4 never bypasses the entry
+  hop, and no `ip_version: 6` reject rule is emitted. In chain
+  output the Claude/AI/EHentai/TikTok/Crypto policy groups
+  preselect 默认代理 (their region preselection — 美国 / 日本 —
+  is kept in plain output only, because chain region groups are
+  entry-side and preselecting one would bypass the exit), and
+  远控工具 defaults to direct (Clash `DIRECT` / sing-box
+  `direct`) with no 链式落地 member injected. Entry proxies lose
+  any source `dialer-proxy`; exit proxies lose `ip-version`
+  (sing-box entry `detour` is stripped the same way).
+- **Loon / V2Ray chain boundaries, stated plainly:** Loon chains
+  only through its Chain policy — pick `⛓ 链式代理` for the true
+  chain; selecting 链式落地 alone bypasses the entry and rides
+  the exit single-hop. V2Ray share links cannot express a chain
+  at all, so a V2Ray chain link degrades to the exit tier's
+  plaintext link set and the entry tier does not participate.
+- **NAT64 segment (chain only, pure-IPv6 WireGuard exit only):**
+  when a chain exit is a WireGuard node whose allowed-ips are
+  only IPv6 (e.g. only `::/0`) or whose tunnel addresses are
+  only IPv6, the exit cannot carry IPv4, so the generated
+  config adds an explicit exit-side NAT64 segment for that exit
+  (any one such exit triggers the rule segment; the node fields
+  are added only to the pure-IPv6 WireGuard exits; dual-stack
+  WireGuard exits never trigger it). Clash: the exit gets
+  `remote-dns-resolve: true` and `dns:` set to the Google +
+  Cloudflare public DNS64 addresses
+  (`2001:4860:4860::6464`, `2606:4700:4700::64`,
+  `2001:4860:4860::64`, `2606:4700:4700::6400`, bare IPs raced
+  by the core, never in the global nameserver list),
+  `64:ff9b::/96` appended to its allowed-ips, and
+  `IP-CIDR6,64:ff9b::/96,链式落地,no-resolve` inserted at the
+  head of the rules, ahead of the direct-class rules. sing-box:
+  a `dns-nat64` UDP DNS64 server detoured through that WG
+  endpoint tag, a DNS rule sending non-CN AAAA queries to it
+  ahead of the fakeip rule (CN AAAA keeps dns-cn6), the same
+  `64:ff9b::/96` route rule to 链式落地 ahead of the
+  direct-class rules, and `64:ff9b::/96` appended to the
+  endpoint's allowed_ips. Visibility, not silence: DNS queries
+  for chained names go to the Google / Cloudflare public DNS64
+  service, and the third-party NAT64 gateway on the exit side
+  sees the connection metadata (destination and timing) of the
+  translated IPv4 traffic. A non-WireGuard pure-IPv6 exit gets
+  no segment: its IPv4 side does not connect and never falls
+  back to the entry hop; literal IPv4 addresses do not connect
+  through a pure-IPv6 exit either. To turn NAT64 off, delete
+  the exit node's `dns` / `remote-dns-resolve` fields and the
+  `64:ff9b::/96` rule and allowed-ips entry, or switch to a
+  dual-stack WireGuard exit.
 
 ## 4. Plain conversion
 
@@ -256,8 +305,9 @@ The steps are isomorphic for both targets:
      endpoints tagged `#DIRECT`, overseas resolvers v4+v6 endpoints
      tagged with the main selector, and there is no fallback.
    - sing-box side DNS servers: fakeip (with `inet6_range`), dns-cn /
-     dns-cn6 (UDP direct to domestic resolvers), dns-remote /
-     dns-remote6 (via the main selector), strategy `prefer_ipv4`; the
+     dns-cn6 (UDP direct to domestic resolvers), dns-remote (via
+     the main selector; the formerly unreferenced dns-remote6
+     server is removed), strategy `prefer_ipv4`; the
      ECH-dedicated server (IPv4 bootstrap) is in §5.2.
 6. **Anti-leak package (both targets):**
    - WebRTC: STUN/TURN domain keywords and ports (3478/19302/5349)
@@ -750,6 +800,42 @@ sing-box JSON（含 WireGuard `endpoints`）、整块 WireGuard `.conf`
   `underlying-proxy`、Loon Chain、Quantumult X `via-server`）。
 - Quantumult X 没有 WireGuard/MASQUE 语法，这类节点在那边跳过
   （产物里带注释说明），不输出坏行。
+- **真链式，协议族不绕行**：链式流量 IPv4、IPv6 一律全程入口到
+  出口，IPv4 不绕入口，产物不带 `ip_version: 6` reject 条。
+  链式产物里 Claude/AI/EHentai/TikTok/Crypto 五个策略组预选
+  「默认代理」（骨架的地区预选美国/日本只保留在普通产物——链式
+  地区组是入口侧的，预选地区等于绕过出口单跳入口）；远控工具
+  默认落点统一为直连（Clash `DIRECT` / sing-box `direct`），
+  链式不注入链式落地。Clash 入口剥源 `dialer-proxy`、出口剥
+  `ip-version`；sing-box 入口剥 `detour` 保持。
+- **Loon / V2Ray 链式边界明示**：Loon 只有选「⛓ 链式代理」
+  （Chain 策略）才是真链式，单独选中「链式落地」会绕过入口、
+  只走出口单跳。V2Ray 分享链接表达不了链式，V2Ray 链式链接
+  降级为出口节点的明文链接集，入口不参与。
+- **NAT64 段（仅链式、仅纯 IPv6 WireGuard 出口触发）**：链式
+  出口是 WireGuard 且 allowed-ips 仅 IPv6（如仅 `::/0`）或
+  隧道地址仅 IPv6 时，该出口带不了 IPv4，生成配置会为它加
+  显式的出口侧 NAT64 段（任一纯 IPv6 WG 出口触发规则段，
+  节点字段只加在纯 IPv6 WG 出口上；双栈 WG 出口不触发）。
+  Clash：出口加 `remote-dns-resolve: true`，`dns:` 设为
+  Google + Cloudflare 公共 DNS64 裸 IP 竞速
+  （`2001:4860:4860::6464`、`2606:4700:4700::64`、
+  `2001:4860:4860::64`、`2606:4700:4700::6400`，不进全局
+  nameserver），allowed-ips 追加 `64:ff9b::/96`，rules 头部
+  直连类规则之前插入
+  `IP-CIDR6,64:ff9b::/96,链式落地,no-resolve`。sing-box：
+  新增 `dns-nat64` UDP DNS64 服务器，detour 指向该 WG
+  endpoint tag；DNS 规则让非 CN 的 AAAA 查询走 DNS64（排在
+  fakeip 规则之前，CN 的 AAAA 仍走 dns-cn6）；route rules
+  头部直连类之前插入 `64:ff9b::/96` 到链式落地的规则；
+  endpoint allowed_ips 追加 `64:ff9b::/96`。可见性显式、
+  不静默：链式域名的 DNS 查询发往 Google / Cloudflare 公共
+  DNS64，出口侧第三方 NAT64 网关可见被翻译的 IPv4 连接
+  元数据（目标地址与时序）。非 WireGuard 的纯 IPv6 出口不加
+  段：IPv4 不通且不回落入口，IP 字面量 IPv4 也不通。关闭
+  方法：删掉出口节点上的 `dns` / `remote-dns-resolve` 与
+  `64:ff9b::/96` 规则及 allowed-ips 条目，或换双栈
+  WireGuard 出口。
 
 ## 4. 普通转换
 
@@ -812,8 +898,9 @@ sing-box JSON（含 WireGuard `endpoints`）、整块 WireGuard `.conf`
    - DNS 双栈（IPv4+IPv6）：国内解析带 v4+v6 DoH 端点并标
      `#DIRECT`，海外解析带 v4+v6 端点并标主选择器，无 fallback。
    - sing-box 侧 DNS 服务器：fakeip（带 `inet6_range`）、dns-cn /
-     dns-cn6（UDP 直连国内解析）、dns-remote / dns-remote6
-     （经主选择器），策略 `prefer_ipv4`；ECH 专用服务器
+     dns-cn6（UDP 直连国内解析）、dns-remote（经主选择器；原先
+     无引用的 dns-remote6 死服务器已删除），策略
+     `prefer_ipv4`；ECH 专用服务器
      （IPv4 引导）见第 5.2 节。
 6. **防泄漏包**（两目标都要）：
    - WebRTC：STUN/TURN 域名关键字与端口（3478/19302/5349）拒绝。

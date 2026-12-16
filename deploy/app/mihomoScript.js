@@ -1469,6 +1469,7 @@ const serviceConfigs = [
   {
     name: '远控工具',
     baseOption: selectBaseOption,
+    defaultSelected: 'DIRECT',
     fixedProxies: ['默认代理', 'DIRECT', 'REJECT-DROP'],
     rules: [
       'PROCESS-NAME-WILDCARD,*AnyDesk*,远控工具',
@@ -2469,6 +2470,7 @@ function buildDnsAndHostsConfig(config, filteredProxies) {
     'enhanced-mode': 'fake-ip',
     'fake-ip-range': '198.18.0.1/15',
     'fake-ip-range6': '2001:2::1/48',
+    'fake-ip-disable-mapping': false,
     'fake-ip-filter': [
       'rule-set:private',
       'rule-set:fakeip_filter',

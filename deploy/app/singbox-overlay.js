@@ -794,7 +794,8 @@ function main(config) {
   rules.push({ port: 53, network: ["udp", "tcp"], action: "hijack-dns" });
   rules.push({ clash_mode: "Global", outbound: "默认代理" });
   rules.push({ clash_mode: "Direct", outbound: directTag });
-  if (disableIpv6) rules.push({ ip_version: 6, action: "reject" });
+  // No ip_version:6 reject rule: IPv6 rides the chain entry -> exit
+  // like IPv4 and is never blanket-rejected (true-chain alignment).
   rules.push({ ip_is_private: true, outbound: "直连" });
   if (chinaDirect) {
     useSet(sets, rules, "geosite-private", "geosite-private.srs", false, "直连");
@@ -989,6 +990,7 @@ function main(config) {
     });
     addService({
       name: "远控工具",
+      def: "direct",
       fixed: ["REJECT", "默认代理", "direct", "直连"],
       extra: [
         {
@@ -1087,20 +1089,15 @@ function main(config) {
     server_port: 53
   };
   cnDns6.detour = directTag;
-  var remoteDns6 = {
-    type: "tcp",
-    tag: "dns-remote6",
-    server: "2606:4700:4700::1111",
-    server_port: 53
-  };
-  remoteDns6.detour = "默认代理";
+  // No dns-remote6 server: nothing referenced it (no DNS rule, not
+  // final); the dead server is removed rather than wired up.
   var dnsServers = [
     { type: "fakeip", tag: "dns-fakeip", inet4_range: "198.18.0.0/15", inet6_range: "fc00::/18" },
     cnDns,
     remoteDns
   ];
   if (!disableIpv6) {
-    dnsServers.push(cnDns6, remoteDns6);
+    dnsServers.push(cnDns6);
   }
   var dnsRules = [];
   if (!disableIpv6) {

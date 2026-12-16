@@ -40,8 +40,11 @@ output while sing-box (no equivalent) drops those nodes cleanly.
 Part 3: DNS dual-stack (IPv4+IPv6) on the same generated outputs —
 clash domestic resolvers carry IPv6 endpoints tagged #DIRECT and
 overseas resolvers IPv6 endpoints tagged with the main selector;
-sing-box runs prefer_ipv4 with a fake-ip inet6 range and dedicated
-dns-cn6 / dns-remote6 servers (CN AAAA rule ahead of the CN rule).
+sing-box runs prefer_ipv4 with a fake-ip inet6 range and a dedicated
+dns-cn6 server (CN AAAA rule ahead of the CN rule); the formerly
+unreferenced dns-remote6 server and the ip_version:6 reject rule
+are gone (true-chain alignment), and every DNS rule server /
+domain_resolver reference resolves to an emitted server.
 
 Usage:  python3 check_skeleton_ef.py [--skeleton-only] [skeleton.json]
 Exit:   0 when every check passes, 1 otherwise.
@@ -375,9 +378,12 @@ def _audit_singbox(sksb, label, body, failures):
         if dt and dt not in tags:
             failures.append(f"{label}: detour does not exist: "
                             f"{o.get('tag')}->{dt}")
+    endpoint_tags = {o.get("tag")
+                     for o in cfg.get("endpoints") or []}
     for s in (cfg.get("dns") or {}).get("servers") or []:
         dt = s.get("detour")
-        if dt and dt not in tags and dt != "direct":
+        if dt and dt not in tags and dt not in endpoint_tags \
+                and dt != "direct":
             failures.append(f"{label}: dns server detour does not "
                             f"exist: {s.get('tag')}->{dt}")
     # Part 3: DNS dual-stack posture on generated sing-box output.
@@ -396,10 +402,26 @@ def _audit_singbox(sksb, label, body, failures):
     if (cn6.get("type"), cn6.get("server"), cn6.get("detour")) != \
             ("udp", "2400:3200::1", "direct"):
         failures.append(f"{label}: dns-cn6 wrong: {cn6}")
-    rm6 = servers.get("dns-remote6") or {}
-    if (rm6.get("type"), rm6.get("server"), rm6.get("detour")) != \
-            ("tcp", "2606:4700:4700::1111", "默认代理"):
-        failures.append(f"{label}: dns-remote6 wrong: {rm6}")
+    if "dns-remote6" in servers:
+        failures.append(f"{label}: unreferenced dns-remote6 "
+                        f"server still emitted")
+    if any(r.get("ip_version") == 6 and r.get("action") == "reject"
+           for r in (cfg.get("route") or {}).get("rules") or []):
+        failures.append(f"{label}: ip_version:6 reject rule "
+                        f"still emitted")
+    for r in dns.get("rules") or []:
+        if r.get("server") and r["server"] not in servers:
+            failures.append(f"{label}: dns rule server does not "
+                            f"exist: {r['server']}")
+    if dns.get("final") and dns["final"] not in servers:
+        failures.append(f"{label}: dns final does not exist: "
+                        f"{dns['final']}")
+    for o in obs + (cfg.get("endpoints") or []):
+        dr = o.get("domain_resolver")
+        dr = dr.get("server") if isinstance(dr, dict) else dr
+        if dr and dr not in servers:
+            failures.append(f"{label}: domain_resolver does not "
+                            f"exist: {o.get('tag')}->{dr}")
     drules = dns.get("rules") or []
     idx_cn6 = next((i for i, r in enumerate(drules)
                     if r.get("server") == "dns-cn6"
