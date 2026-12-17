@@ -9,13 +9,10 @@ a direct leak. Every group is expected to pin
 "empty-fallback": "REJECT" so it fails closed instead.
 
 Part 2 (T575): the same invariant audited on GENERATED output for
-every chain path of landing_server — own, scripted and manual for
-clash; own, overlay and fallback for sing-box. The T573 audit found
-the T569 hole alive on the backup paths (scripted/manual tier groups
-without empty-fallback, a prepended public-DNS direct-rule pack on
-the manual path, dangling references), because the standing check
-only ever looked at the skeleton file. This part force-triggers each
-backup path and asserts, per generated config:
+the own-skeleton chain builds of landing_server (clash and
+sing-box). There is no script / built-in-merge fallback any more:
+a skeleton failure is fail-closed with a clear error, asserted
+below. Per generated config:
   - every proxy-group carries empty-fallback: REJECT (clash);
   - every group member, rule target, DNS "#group" reference and
     rule-provider proxy reference resolves to something that exists;
@@ -72,6 +69,23 @@ ENTRY_ITEMS = "|".join([NODES[2], NODES[1]])
 EXIT_ITEMS = "|".join([NODES[0], NODES[4]])
 LAN_SUFFIXES = {"lan", "local", "internal", "home.arpa"}
 BUILTINS = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
+PUBDNS_DOMAINS = [
+    "dns.google", "cloudflare-dns.com", "dns.cloudflare.com",
+    "one.one.one.one", "doh.pub", "dns.alidns.com", "dns.quad9.net",
+    "quad9.net", "dns.adguard-dns.com", "dns.nextdns.io", "dns.sb",
+    "dns.mullvad.net", "dns.opendns.com", "umbrella.com",
+]
+PUBDNS_IPS = [
+    "1.1.1.1/32", "1.0.0.1/32", "8.8.8.8/32", "8.8.4.4/32",
+    "9.9.9.9/32", "149.112.112.112/32", "208.67.222.222/32",
+    "208.67.220.220/32", "223.5.5.5/32", "223.6.6.6/32",
+    "119.29.29.29/32", "114.114.114.114/32", "180.76.76.76/32",
+    "168.95.1.1/32", "101.102.103.104/32", "94.140.14.14/32",
+    "2606:4700:4700::1111/128", "2606:4700:4700::1001/128",
+    "2001:4860:4860::8888/128", "2001:4860:4860::8844/128",
+    "2620:fe::fe/128", "2620:fe::9/128", "2400:3200::1/128",
+    "2400:3200:baba::1/128",
+]
 
 # Mihomo v1.19.35 field allowlists (config/config.go yaml tags).
 K11935 = {
@@ -84,7 +98,7 @@ K11935 = {
            "external-controller-routing-mark",
            "external-controller-pipe", "external-controller-unix",
            "external-controller-tls", "external-controller-cors",
-           "external-ui", "external-ui-url", "external-ui-name",
+           "external-ui", "external-ui-name",
            "external-doh-server", "secret", "interface-name",
            "routing-mark", "tunnels", "geo-auto-update",
            "geo-update-interval", "geodata-mode", "geodata-loader",
@@ -178,30 +192,21 @@ def _is_private(net):
         return False
 
 
-def _gen(ls, kind, force):
-    """Run one merge with the given upstream functions stubbed out;
-    returns (body, path_actually_taken)."""
-    saved = {}
-    for name in force:
-        saved[name] = getattr(ls, name)
-        setattr(ls, name, lambda *a, **k: None)
-    try:
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            if kind == "clash":
-                body, _ = ls._merge_clash_impl(ENTRY_ITEMS, EXIT_ITEMS,
-                                               origin="https://check.test")
-            else:
-                body, _ = ls._merge_singbox_impl(ENTRY_ITEMS, EXIT_ITEMS,
-                                                 origin="https://check.test")
-        taken = ""
-        for line in buf.getvalue().splitlines():
-            if "path=" in line:
-                taken = line.rsplit("path=", 1)[-1].strip()
-        return body, taken
-    finally:
-        for name, fn in saved.items():
-            setattr(ls, name, fn)
+def _gen(ls, kind):
+    """Run one own-skeleton chain merge; returns (body, path)."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        if kind == "clash":
+            body, _ = ls._merge_clash_impl(ENTRY_ITEMS, EXIT_ITEMS,
+                                           origin="https://check.test")
+        else:
+            body, _ = ls._merge_singbox_impl(ENTRY_ITEMS, EXIT_ITEMS,
+                                             origin="https://check.test")
+    taken = ""
+    for line in buf.getvalue().splitlines():
+        if "path=" in line:
+            taken = line.rsplit("path=", 1)[-1].strip()
+    return body, taken
 
 
 def _audit_clash(ls, sk, label, body, failures):
@@ -257,13 +262,13 @@ def _audit_clash(ls, sk, label, body, failures):
                 failures.append(f"{label}: direct rule outside the "
                                 f"CN/private set: {r}")
     rules_blob = "\n".join(str(r) for r in cfg.get("rules") or [])
-    for d in ls.PUBDNS_DOMAINS:
+    for d in PUBDNS_DOMAINS:
         if d in rules_blob and "DIRECT" in rules_blob:
             for r in cfg.get("rules") or []:
                 if d in str(r) and "DIRECT" in str(r):
                     failures.append(f"{label}: public-DNS domain "
                                     f"direct-routed: {r}")
-    for c in ls.PUBDNS_IPS:
+    for c in PUBDNS_IPS:
         for r in cfg.get("rules") or []:
             if c.split("/")[0] in str(r) and "DIRECT" in str(r):
                 failures.append(f"{label}: public-DNS IP "
@@ -534,25 +539,169 @@ def check_kernel11935(ls, failures):
             "shadowsocks" not in types:
         failures.append(f"k11935/singbox: unsupported nodes not "
                         f"dropped cleanly: {sorted(t for t in types if t)}")
-    # Fallback DNS + clash-base carry the pinned field; the
-    # msftncsi spelling is the corrected one everywhere.
-    if ls.CLASH_DNS.get("fake-ip-disable-mapping") is not False:
-        failures.append("k11935: CLASH_DNS fake-ip-disable-mapping "
-                        "not pinned false")
-    _audit_k11935({"dns": ls.CLASH_DNS}, "k11935/CLASH_DNS", failures)
-    base = ls._clashbase_load() or {}
-    if (base.get("dns") or {}).get("fake-ip-disable-mapping") is not False:
-        failures.append("k11935: clash-base fake-ip-disable-mapping "
-                        "not pinned false")
-    for fname in ("skeleton_clash.json", "clash-base.json",
-                  "mihomoScript.js"):
-        text = open(os.path.join(HERE, fname), encoding="utf-8").read()
-        if "msftnsci" in text:
-            failures.append(f"k11935: {fname} carries the msftnsci typo")
-        if "msftncsi" not in text:
-            failures.append(f"k11935: {fname} lost +.msftncsi.com")
+    # The msftncsi spelling is the corrected one in the skeleton;
+    # no external-ui-url / third-party icon host may reappear.
+    text = open(os.path.join(HERE, "skeleton_clash.json"),
+                encoding="utf-8").read()
+    if "msftnsci" in text:
+        failures.append("k11935: skeleton carries the msftnsci typo")
+    if "msftncsi" not in text:
+        failures.append("k11935: skeleton lost +.msftncsi.com")
+    for bad in ("external-ui-url", "zashboard", "fastly.jsdelivr.net"):
+        if bad in text:
+            failures.append(f"k11935: skeleton carries {bad}")
     if not failures:
         print("OK: Mihomo v1.19.35 node/DNS alignment checks pass")
+
+
+
+def check_region_and_mirror(ls):
+    """D1/D5/D6 + icon mirror + .srs magic + fail-closed guards."""
+    import yaml
+    failures = []
+    cases = [
+        ("\U0001F1ED\U0001F1F0 香港 SS 01", ["香港"]),
+        ("香港SS01", ["香港"]),
+        ("SS 香港 01", ["香港"]),
+        ("\U0001F1FA\U0001F1F8 美国 CF优选 01", ["美国"]),
+        ("美国 CF 01", ["美国"]),
+        ("CF 美国 01", ["美国"]),
+        ("南苏丹 SS 01", ["南苏丹"]),
+        ("中非共和国 CF 01", ["中非共和国"]),
+        ("\U0001F1ED\U0001F1F0 香港 \U0001F1FA\U0001F1F8 美国 01",
+         ["香港", "美国"]),
+    ]
+    for name, want in cases:
+        geo, _x = ls._matched_regions(name)
+        got = [ls.REGION_DEFS[i][0] for i in geo]
+        if got != want:
+            failures.append(f"region: {name!r} -> {got}, want {want}")
+    items = "|".join([
+        "ss://YWVzLTI1Ni1nY206cHc@hk.example.com:8388#"
+        "\U0001F1ED\U0001F1F0 香港 SS 01",
+        "ss://YWVzLTI1Ni1nY206cHc@us.example.com:8388#"
+        "\U0001F1FA\U0001F1F8 美国 CF优选 01",
+    ])
+    body, _ = ls.build_config("clash", items,
+                              origin="https://check.test")
+    cfg = yaml.safe_load(body)
+    groups = {g.get("name"): g for g in cfg.get("proxy-groups") or []}
+    for want in ("香港", "美国", "香港-自动选择", "香港-负载均衡",
+                 "美国-自动选择", "美国-负载均衡"):
+        if want not in groups:
+            failures.append(f"region/plain-clash: missing group {want}")
+    for bad in ("南苏丹", "中非共和国"):
+        if bad in groups:
+            failures.append(f"region/plain-clash: false group {bad}")
+    for name, g in groups.items():
+        if str(name).endswith(("-自动选择", "-负载均衡")):
+            if g.get("tolerance") != 200:
+                failures.append(
+                    f"region/plain-clash: {name} tolerance "
+                    f"{g.get('tolerance')} != 200")
+            if not str(g.get("icon") or "").startswith(
+                    "https://check.test/rules/icons/"):
+                failures.append(
+                    f"region/plain-clash: {name} icon not own-origin: "
+                    f"{g.get('icon')}")
+    for name in ("香港", "美国"):
+        g = groups.get(name) or {}
+        if not str(g.get("icon") or "").startswith(
+                "https://check.test/rules/icons/"):
+            failures.append(
+                f"region/plain-clash: {name} select icon not "
+                f"own-origin: {g.get('icon')}")
+    for bad in ("external-ui-url", "zashboard", "fastly.jsdelivr.net",
+                "__PUBLIC_ORIGIN__"):
+        if bad in body:
+            failures.append(f"region/plain-clash: body carries {bad}")
+    body, _ = ls.build_config("singbox", items,
+                              origin="https://check.test")
+    cfg = json.loads(body)
+    tags = {o.get("tag"): o for o in cfg.get("outbounds") or []}
+    for want in ("香港", "美国"):
+        if want not in tags:
+            failures.append(f"region/plain-singbox: missing {want}")
+    for bad in ("南苏丹", "中非共和国"):
+        if bad in tags:
+            failures.append(f"region/plain-singbox: false group {bad}")
+    for o in cfg.get("outbounds") or []:
+        if str(o.get("tag") or "").endswith("-自动选择"):
+            if o.get("tolerance") != 200:
+                failures.append(
+                    f"region/plain-singbox: {o.get('tag')} tolerance "
+                    f"{o.get('tolerance')} != 200")
+        if o.get("type") == "shadowsocks":
+            if o.get("tcp_keep_alive") != "60s" or \
+                    o.get("tcp_keep_alive_interval") != "60s":
+                failures.append(
+                    f"plain-singbox: {o.get('tag')} tcp_keep_alive "
+                    f"missing: {o.get('tcp_keep_alive')}/"
+                    f"{o.get('tcp_keep_alive_interval')}")
+    # Icon mirror manifest: 82 rule files + 30 icons.
+    with open(os.path.join(HERE, "rules_manifest.json"),
+              encoding="utf-8") as f:
+        manifest = json.load(f)
+    icons = [e for e in manifest if e["dst"].startswith("icons/")]
+    if len(manifest) != 112 or len(icons) != 30:
+        failures.append(
+            f"mirror: manifest {len(manifest)} entries / "
+            f"{len(icons)} icons, want 112 / 30")
+    dsts = {e["dst"] for e in manifest}
+    with open(os.path.join(HERE, "skeleton_clash.json"),
+              encoding="utf-8") as f:
+        sk = json.load(f)
+    for g in sk.get("proxy-groups") or []:
+        icon = str(g.get("icon") or "")
+        if icon:
+            rel = icon.replace("__PUBLIC_ORIGIN__/rules/", "")
+            if rel not in dsts:
+                failures.append(f"mirror: skeleton icon {rel} "
+                                "not in manifest")
+    for name in ("Auto.svg", "WorldMap.svg", "Available.svg",
+                 "Airport.svg", "Server.svg"):
+        if "icons/" + name not in dsts:
+            failures.append(f"mirror: icons/{name} not in manifest")
+    # refresh_rules validation: .srs magic at any size, .svg shape.
+    import refresh_rules as rr
+    checks = [
+        (("singbox/x.srs", b"SRS" + b"\x00" * 20), True),
+        (("singbox/x.srs", b"SRS" + b"\x00" * 200), True),
+        (("singbox/x.srs", b"NOPE" + b"\x00" * 200), False),
+        (("singbox/x.srs", b"SRS" + b"\x00" * 5), False),
+        (("icons/x.svg", b"<svg xmlns='x'>" + b" " * 80), True),
+        (("icons/x.svg", b"<?xml version='1.0'?><html>" + b" " * 80),
+         False),
+        (("icons/x.svg", b"<html>err</html>" + b" " * 80), False),
+    ]
+    for (dst, data), want in checks:
+        if rr._valid(dst, data) is not want:
+            failures.append(f"refresh: _valid({dst}, {len(data)}B) "
+                            f"!= {want}")
+    # Fail-closed: skeleton unavailable -> clear error, no output.
+    saved = ls._skeleton
+    def _boom(name):
+        raise ValueError(f"骨架构建失败：{name} 不可用（check）")
+    ls._skeleton = _boom
+    try:
+        for kind, fn in (("clash", ls._merge_clash_impl),
+                         ("singbox", ls._merge_singbox_impl)):
+            try:
+                fn(ENTRY_ITEMS, EXIT_ITEMS,
+                   origin="https://check.test")
+                failures.append(
+                    f"fail-closed/{kind}: skeleton failure produced "
+                    "output instead of raising")
+            except ValueError as e:
+                if "骨架构建失败" not in str(e):
+                    failures.append(
+                        f"fail-closed/{kind}: unclear error {e!r}")
+    finally:
+        ls._skeleton = saved
+    if not failures:
+        print("OK: region/icon/tolerance/tcp_keep_alive/.srs/"
+              "fail-closed checks pass")
+    return failures
 
 
 def check_paths():
@@ -566,38 +715,19 @@ def check_paths():
               encoding="utf-8") as f:
         sksb = json.load(f)
     failures = []
-    clash_cases = [
-        ("clash/own", []),
-        ("clash/scripted", ["_own_clash_chain"]),
-        ("clash/manual", ["_own_clash_chain", "_clashbase_chain"]),
-    ]
-    for label, force in clash_cases:
-        body, taken = _gen(ls, "clash", force)
-        # The manual tail prints no path= line; reaching it is proven
-        # by the absence of the own/scripted markers.
-        want = {"own": "own", "scripted": "scripted",
-                "manual": ""}[label.split("/", 1)[1]]
-        if taken != want:
-            failures.append(f"{label}: forced path not taken "
-                            f"(got '{taken or '?'}') — the guard "
-                            f"environment must be able to run it")
-            continue
-        _audit_clash(ls, sk, label, body, failures)
+    body, taken = _gen(ls, "clash")
+    if taken != "own":
+        failures.append(f"clash/own: path not taken (got '{taken or '?'}')")
+    else:
+        _audit_clash(ls, sk, "clash/own", body, failures)
     check_kernel11935(ls, failures)
-    sb_cases = [
-        ("singbox/own", []),
-        ("singbox/overlay", ["_own_singbox_chain"]),
-        ("singbox/fallback", ["_own_singbox_chain", "_overlay_chain"]),
-    ]
-    for label, force in sb_cases:
-        body, taken = _gen(ls, "singbox", force)
-        want = {"own": "own", "overlay": "scripted",
-                "fallback": "fallback"}[label.split("/", 1)[1]]
-        if taken != want:
-            failures.append(f"{label}: forced path not taken "
-                            f"(got '{taken or '?'}')")
-            continue
-        _audit_singbox(sksb, label, body, failures)
+    body, taken = _gen(ls, "singbox")
+    if taken != "own":
+        failures.append(
+            f"singbox/own: path not taken (got '{taken or '?'}')")
+    else:
+        _audit_singbox(sksb, "singbox/own", body, failures)
+    failures += check_region_and_mirror(ls)
     return failures
 
 

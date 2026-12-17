@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One-click installer for the self-hosted subscription converter
-# (page service + chain builder + subconverter + self-hosted rule mirror).
+# (page service + chain builder + self-hosted rule mirror).
+# All conversion is local; no external conversion backend is installed.
 #
 # Usage:
 #   cp config.env.example config.env   # edit DOMAIN at least
@@ -22,8 +23,6 @@ DOMAIN="${DOMAIN:-sub.example.com}"
 ORIGIN="https://${DOMAIN}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/subconv}"
 PAGE_PORT="${PAGE_PORT:-18081}"
-CONV_PORT="${CONV_PORT:-18080}"
-SUBCONVERTER_VERSION="${SUBCONVERTER_VERSION:-v0.9.0}"
 NODE_VERSION="${NODE_VERSION:-v22.14.0}"
 NO_SYSTEMD="${NO_SYSTEMD:-0}"
 
@@ -63,11 +62,11 @@ if ! python3 -c "import yaml" 2>/dev/null; then
   python3 -c "import yaml" 2>/dev/null || die "PyYAML still unavailable"
 fi
 case "$(uname -m)" in
-  x86_64)  NODE_ARCH="x64";     SUB_ARCH="linux64" ;;
-  aarch64) NODE_ARCH="arm64";   SUB_ARCH="linuxarm" ;;
+  x86_64)  NODE_ARCH="x64" ;;
+  aarch64) NODE_ARCH="arm64" ;;
   *) die "unsupported arch: $(uname -m)" ;;
 esac
-log "domain=$DOMAIN install_dir=$INSTALL_DIR page_port=$PAGE_PORT conv_port=$CONV_PORT"
+log "domain=$DOMAIN install_dir=$INSTALL_DIR page_port=$PAGE_PORT"
 
 # ------------------------------------------------------------ lay files
 if [ -d "$INSTALL_DIR" ]; then
@@ -92,29 +91,10 @@ grep -rl "__PUBLIC_ORIGIN__" "$INSTALL_DIR" --include='*.py' --include='*.json' 
     done
 log "rule origin set to $ORIGIN"
 
-# ------------------------------------------------------- subconverter
-SUBDIR="$INSTALL_DIR/subconverter"
-mkdir -p "$SUBDIR"
-SUB_URL="https://github.com/tindy2013/subconverter/releases/download/${SUBCONVERTER_VERSION}/subconverter_${SUB_ARCH}.tar.gz"
-if retry_dl "$SUB_URL" /tmp/subconverter.tar.gz; then
-  tar -xzf /tmp/subconverter.tar.gz -C /tmp
-  cp -a /tmp/subconverter/. "$SUBDIR/"
-  rm -rf /tmp/subconverter /tmp/subconverter.tar.gz
-  if [ -f "$SUBDIR/pref.ini" ]; then
-    sed -i -E "s/^listen[[:space:]]*=.*/listen=127.0.0.1/" "$SUBDIR/pref.ini"
-    grep -q "^listen" "$SUBDIR/pref.ini" || printf 'listen=127.0.0.1\n' >> "$SUBDIR/pref.ini"
-    sed -i -E "s/^port[[:space:]]*=.*/port=${CONV_PORT}/" "$SUBDIR/pref.ini"
-    grep -q "^port" "$SUBDIR/pref.ini" || printf 'port=%s\n' "$CONV_PORT" >> "$SUBDIR/pref.ini"
-  fi
-  log "subconverter $SUBCONVERTER_VERSION installed (127.0.0.1:$CONV_PORT)"
-else
-  log "WARNING: subconverter download failed; /sub passthrough for other"
-  log "         formats will be unavailable until it is installed manually."
-fi
-
 # ------------------------------------------------------------ node.js
-# Only the legacy script fallback path needs node; the primary builder
-# is pure Python. Best effort.
+# Node runs textchain.js, the main-path renderer for the text
+# formats (Surge / Loon / Quantumult X / V2Ray); clash/sing-box
+# generation is pure Python. Best effort.
 if command -v node >/dev/null; then
   log "node found: $(node --version)"
 elif retry_dl "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" /tmp/node.tar.gz; then
@@ -125,37 +105,25 @@ elif retry_dl "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linu
   rm -f /tmp/node.tar.gz
   log "node $NODE_VERSION installed under $INSTALL_DIR/tools/node"
 else
-  log "WARNING: node unavailable; script fallback path disabled (primary path unaffected)"
+  log "WARNING: node unavailable; text formats (Surge/Loon/Quantumult X/V2Ray) will fail until node is installed"
 fi
 
 # ------------------------------------------------------------- systemd
 if [ "$NO_SYSTEMD" != "1" ]; then
-  cat > /etc/systemd/system/subconverter.service <<EOF
-[Unit]
-Description=Subconverter backend (loopback only)
-After=network-online.target
-
-[Service]
-Type=simple
-ExecStart=$SUBDIR/subconverter
-WorkingDirectory=$SUBDIR
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-EOF
+  # Legacy cleanup: older installs ran a separate conversion
+  # backend service; conversion is local now, so retire it.
+  systemctl disable --now subconverter.service >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/subconverter.service
   cat > /etc/systemd/system/subpage.service <<EOF
 [Unit]
 Description=Subscription converter page service
-After=network-online.target subconverter.service
+After=network-online.target
 
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 $INSTALL_DIR/landing_server.py
 WorkingDirectory=$INSTALL_DIR
 Environment=SUBPAGE_PORT=$PAGE_PORT
-Environment=SUBCONVERTER_URL=http://127.0.0.1:$CONV_PORT
 Restart=always
 RestartSec=3
 
@@ -186,8 +154,7 @@ Persistent=true
 WantedBy=timers.target
 EOF
   systemctl daemon-reload
-  [ -x "$SUBDIR/subconverter" ] && systemctl enable --now subconverter.service >/dev/null
-  log "filling the rule mirror (first run downloads ~100 files)"
+  log "filling the rule mirror (first run downloads 112 files)"
   systemctl start rules-refresh.service || log "WARNING: first rules refresh failed; check rules_status.json later"
   systemctl enable --now subpage.service >/dev/null
   systemctl enable --now rules-refresh.timer >/dev/null
@@ -205,17 +172,12 @@ cleanup() {
   [ -n "$TMP_PIDS" ] && kill $TMP_PIDS 2>/dev/null || true
 }
 if [ "$NO_SYSTEMD" = "1" ]; then
-  for p in "$PAGE_PORT" "$CONV_PORT"; do
+  for p in "$PAGE_PORT"; do
     if curl -fsS -m 2 "http://127.0.0.1:$p/" >/dev/null 2>&1; then
       die "port $p is already serving HTTP; refusing to self-test against a foreign process"
     fi
   done
-  if [ -x "$SUBDIR/subconverter" ]; then
-    (cd "$SUBDIR" && exec ./subconverter >/tmp/subconv-test-sub.log 2>&1) &
-    TMP_PIDS="$TMP_PIDS $!"
-  fi
   (cd "$INSTALL_DIR" && exec env SUBPAGE_PORT="$PAGE_PORT" \
-     SUBCONVERTER_URL="http://127.0.0.1:$CONV_PORT" \
      python3 landing_server.py >/tmp/subconv-test-page.log 2>&1) &
   TMP_PIDS="$TMP_PIDS $!"
   trap cleanup EXIT
@@ -258,7 +220,7 @@ domain's paths to 127.0.0.1:$PAGE_PORT. For a Cloudflare Tunnel
     path: ^/(chain|conv|sub|version|shorten)$
     service: http://127.0.0.1:$PAGE_PORT
   - hostname: $DOMAIN
-    path: ^/(c|m|s)/
+    path: ^/(c|m|s|g|l|q|v)/
     service: http://127.0.0.1:$PAGE_PORT
   - hostname: $DOMAIN
     path: ^/rules/

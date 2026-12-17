@@ -135,7 +135,7 @@ const REGION_DEFS = [
   ["布隆迪", new RegExp("🇧🇮|布隆迪|(?:^|[^A-Za-z])BI(?:$|[^A-Za-z])|burundi", "i")],
   ["佛得角", new RegExp("🇨🇻|佛得角|(?:^|[^A-Za-z])CV(?:$|[^A-Za-z])|cabo[\\s_-]*verde|cape[\\s_-]*verde", "i")],
   ["喀麦隆", new RegExp("🇨🇲|喀麦隆|(?:^|[^A-Za-z])CM(?:$|[^A-Za-z])|cameroon", "i")],
-  ["中非共和国", new RegExp("🇨🇫|中非共和国|中非|(?:^|[^A-Za-z])CF(?:$|[^A-Za-z])|central[\\s_-]*african", "i")],
+  ["中非共和国", new RegExp("🇨🇫|中非共和国|中非|(?<![A-Za-z0-9\\u3400-\\u9fff])CF(?![A-Za-z0-9\\u3400-\\u9fff])|central[\\s_-]*african", "i")],
   ["乍得", new RegExp("🇹🇩|乍得|(?:^|[^A-Za-z])TD(?:$|[^A-Za-z])|\\bchad\\b", "i")],
   ["科摩罗", new RegExp("🇰🇲|科摩罗|(?:^|[^A-Za-z])KM(?:$|[^A-Za-z])|comoros", "i")],
   ["刚果共和国", new RegExp("🇨🇬|刚果共和国|刚果（布）|(?:^|[^A-Za-z])CG(?:$|[^A-Za-z])|\\bcongo\\b", "i")],
@@ -172,7 +172,7 @@ const REGION_DEFS = [
   ["塞舌尔", new RegExp("🇸🇨|塞舌尔|(?:^|[^A-Za-z])SC(?:$|[^A-Za-z])|seychelles", "i")],
   ["塞拉利昂", new RegExp("🇸🇱|塞拉利昂|(?:^|[^A-Za-z])SL(?:$|[^A-Za-z])|sierra[\\s_-]*leone", "i")],
   ["索马里", new RegExp("🇸🇴|索马里|(?:^|[^A-Za-z])SO(?:$|[^A-Za-z])|somalia", "i")],
-  ["南苏丹", new RegExp("🇸🇸|南苏丹|(?:^|[^A-Za-z])SS(?:$|[^A-Za-z])|south[\\s_-]*sudan", "i")],
+  ["南苏丹", new RegExp("🇸🇸|南苏丹|(?<![A-Za-z0-9\\u3400-\\u9fff])SS(?![A-Za-z0-9\\u3400-\\u9fff])|south[\\s_-]*sudan", "i")],
   ["苏丹", new RegExp("🇸🇩|苏丹|(?:^|[^A-Za-z])SD(?:$|[^A-Za-z])|\\bsudan\\b", "i")],
   ["坦桑尼亚", new RegExp("🇹🇿|坦桑尼亚|(?:^|[^A-Za-z])TZ(?:$|[^A-Za-z])|tanzania", "i")],
   ["多哥", new RegExp("🇹🇬|多哥|(?:^|[^A-Za-z])TG(?:$|[^A-Za-z])|\\btogo\\b", "i")],
@@ -302,16 +302,26 @@ function foldTrad(text) {
 
 function matchedRegions(name) {
   const text = foldTrad(name);
-  let best = -1;
-  const hits = [];
+  let hits = [];
   REGION_DEFS.forEach(([rname, re], i) => {
     const m = text.match(re);
     if (m) {
-      const len = [...m[0]].length;
-      hits.push([i, len]);
-      if (len > best) best = len;
+      // UTF-16 code-unit length (m[0].length), the CF edition's
+      //口径: a flag emoji counts 4, not 2 code points.
+      hits.push([i, m[0].length, m[0]]);
     }
   });
+  // Bare SS / CF are protocol / CDN labels far more often than
+  // South Sudan / Central African Republic: a code-only hit for
+  // those two regions never joins a real region hit.
+  const codeOnly = ([i, , matched]) =>
+    (REGION_DEFS[i][0] === "南苏丹" ||
+     REGION_DEFS[i][0] === "中非共和国") &&
+    ["SS", "CF"].includes(matched.toUpperCase());
+  if (hits.some((h) => !codeOnly(h))) {
+    hits = hits.filter((h) => !codeOnly(h));
+  }
+  const best = hits.reduce((a, [, len]) => Math.max(a, len), -1);
   const geo = hits.filter(([, len]) => len === best).map(([i]) => i);
   const extras = [];
   EXTRA_DEFS.forEach(([, re], i) => {

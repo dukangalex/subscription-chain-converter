@@ -7,6 +7,8 @@ sync with the official upstreams:
 
   - mihomo rules and geodata: MetaCubeX/meta-rules-dat (official)
   - sing-box rule-sets: SagerNet/sing-geosite + SagerNet/sing-geoip
+  - proxy-group icons: dukangalex/HiClash (assets-v1), mirrored so
+    generated configs reference only this deployment's own origin
 
 Every file is downloaded to a temp path, validated, and atomically
 replaced; a failed download keeps the previous copy. A status file
@@ -75,16 +77,22 @@ DECLARED = None  # lazily filled by main()
 
 
 def _valid(dst, data, src=""):
+    # sing-box rule-sets are self-describing: every .srs, large or
+    # small, must carry the SRS magic (aligned with the CF edition).
+    # A valid magic header outweighs the size floor below (tiny
+    # categories such as geosite-threads legitimately shrink below
+    # 64 bytes), but the floor for a rule-set is 16 bytes.
+    if dst.endswith(".srs"):
+        return len(data) >= 16 and data[:3] == b"SRS"
     if len(data) < 64:
-        # sing-box rule-sets are self-describing: a valid SRS magic
-        # header outweighs the size floor (tiny categories such as
-        # geosite-threads legitimately shrink below 64 bytes).
-        if not (dst.endswith(".srs") and len(data) >= 8
-                and data[:3] == b"SRS"):
-            return False
+        return False
     if dst.endswith(".svg"):
-        head = data[:2048]
-        return b"<svg" in head or head.lstrip().startswith(b"<?xml")
+        # Group icons mirrored from HiClash: an XML declaration
+        # alone proves nothing (error pages carry one too); the
+        # payload must actually contain an <svg> element near the
+        # head and must not be an HTML page.
+        head = data[:2048].lower()
+        return b"<svg" in head and b"<html" not in head
     # Binary rule files must not be an HTML error page in disguise.
     if data.lstrip().startswith(b"<"):
         return False
