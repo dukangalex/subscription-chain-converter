@@ -593,6 +593,13 @@ def check_region_and_mirror(ls):
     for bad in ("南苏丹", "中非共和国"):
         if bad in groups:
             failures.append(f"region/plain-clash: false group {bad}")
+    _ga = groups.get("自动选择") or {}
+    if _ga.get("tolerance") != 200 or _ga.get("interval") != 600 \
+            or _ga.get("lazy") is not True:
+        failures.append(
+            f"region/plain-clash: 自动选择 tolerance/interval/lazy "
+            f"{_ga.get('tolerance')}/{_ga.get('interval')}/"
+            f"{_ga.get('lazy')} != 200/600/True")
     for name, g in groups.items():
         if str(name).endswith(("-自动选择", "-负载均衡")):
             if g.get("tolerance") != 200:
@@ -625,6 +632,11 @@ def check_region_and_mirror(ls):
     for bad in ("南苏丹", "中非共和国"):
         if bad in tags:
             failures.append(f"region/plain-singbox: false group {bad}")
+    _gs = tags.get("自动选择") or {}
+    if _gs.get("tolerance") != 200 or _gs.get("interval") != "10m":
+        failures.append(
+            f"region/plain-singbox: 自动选择 tolerance/interval "
+            f"{_gs.get('tolerance')}/{_gs.get('interval')} != 200/10m")
     for o in cfg.get("outbounds") or []:
         if str(o.get("tag") or "").endswith("-自动选择"):
             if o.get("tolerance") != 200:
