@@ -351,8 +351,8 @@ clear error (fail-closed), aligned with the CF edition.
     `SagerNet/sing-geoip` (`.srs`).
   - Group icons: `dukangalex/HiClash` (`assets-v1`, 30 `.svg`
     files under `icons/` in the mirror).
-  The manifest currently carries 112 entries (82 rule files +
-  30 icons).
+  The manifest currently carries 111 entries (82 rule files +
+  29 icons).
 - **Generated configurations reference only the in-house mirror:**
   `https://<your domain>/rules/clash/...`,
   `.../rules/singbox/...`, `.../rules/icons/...`; clients refresh
@@ -414,7 +414,7 @@ Directory layout (example `/opt/subconv/`):
 ├── landing_server.py        # page service (generation, short links, rule delivery)
 ├── skeleton_clash.json      # own skeleton
 ├── skeleton_singbox.json
-├── rules_manifest.json      # rule manifest (112 items: 82 rules + 30 icons)
+├── rules_manifest.json      # rule manifest (111 items: 82 rules + 29 icons)
 ├── refresh_rules.py         # rule refresh
 ├── rules_files/             # mirror (clash/ singbox/ icons/ subdirectories)
 ├── rules_status.json        # refresh status (generated at runtime)
@@ -883,7 +883,7 @@ Clash YAML 节点（如从 Mihomo 配置里复制出的一个 WireGuard 节点�
   仅 IPv4 / 仅 IPv6）。
 - 分组图标指向本部署自有镜像
   （`__PUBLIC_ORIGIN__/rules/icons/<名>.svg`，生成时替换为部署者
-  origin；30 条 HiClash 图标是清单条目、随规则文件一同刷新）。
+  origin；29 条 HiClash 图标是清单条目、随规则文件一同刷新）。
   产物不带 `external-ui-url`：绝不下载第三方仪表盘 UI。
 
 ### 5.2 sing-box 骨架要点
@@ -935,9 +935,9 @@ Clash YAML 节点（如从 Mihomo 配置里复制出的一个 WireGuard 节点�
     geosite.dat、geoip.metadb、GeoLite2-ASN.mmdb）。
   - sing-box：`raw.githubusercontent.com/SagerNet/sing-geosite` 与
     `SagerNet/sing-geoip` 的 `rule-set` 分支（`.srs`）。
-  - 分组图标：`dukangalex/HiClash`（`assets-v1`，30 条 `.svg`，
+  - 分组图标：`dukangalex/HiClash`（`assets-v1`，29 条 `.svg`，
     镜像内 `icons/` 子目录）。
-  清单现行 112 条（82 条规则文件 + 30 条图标）。
+  清单现行 111 条（82 条规则文件 + 29 条图标）。
 - **生成配置只引用自家镜像**：`https://<你的域名>/rules/clash/...`、
   `.../rules/singbox/...`、`.../rules/icons/...`，客户端按各自间隔
   （provider 24h、geox 7d）自动刷新，节奏由镜像新鲜度决定。
@@ -982,7 +982,7 @@ Clash YAML 节点（如从 Mihomo 配置里复制出的一个 WireGuard 节点�
 ├── landing_server.py        # 页面服务（含生成、短链、规则下发）
 ├── skeleton_clash.json      # 自有骨架
 ├── skeleton_singbox.json
-├── rules_manifest.json      # 规则清单（112 条：82 规则 + 30 图标）
+├── rules_manifest.json      # 规则清单（111 条：82 规则 + 29 图标）
 ├── refresh_rules.py         # 规则刷新
 ├── rules_files/             # 镜像（clash/ singbox/ icons/ 子目录）
 ├── rules_status.json        # 刷新状态（运行时生成）
@@ -1181,7 +1181,7 @@ sha256，与导入端重算口径一致。刻意不设 HTTP 导出端点。
   `GeoLite2-ASN.mmdb` 地理数据源自 MaxMind GeoLite2 数据（经上文
   MetaCubeX 镜像）；GeoLite2 是 MaxMind, Inc. 的商标，数据按其
   许可条款使用。
-- **分组图标**——30 条策略组图标来自
+- **分组图标**——29 条策略组图标来自
   [dukangalex/HiClash](https://github.com/dukangalex/HiClash)
   （`assets-v1`）；镜像进本部署自有存储、由部署者 origin 原样
   下发。

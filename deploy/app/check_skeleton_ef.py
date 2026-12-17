@@ -638,15 +638,15 @@ def check_region_and_mirror(ls):
                     f"plain-singbox: {o.get('tag')} tcp_keep_alive "
                     f"missing: {o.get('tcp_keep_alive')}/"
                     f"{o.get('tcp_keep_alive_interval')}")
-    # Icon mirror manifest: 82 rule files + 30 icons.
+    # Icon mirror manifest: 82 rule files + 29 icons.
     with open(os.path.join(HERE, "rules_manifest.json"),
               encoding="utf-8") as f:
         manifest = json.load(f)
     icons = [e for e in manifest if e["dst"].startswith("icons/")]
-    if len(manifest) != 112 or len(icons) != 30:
+    if len(manifest) != 111 or len(icons) != 29:
         failures.append(
             f"mirror: manifest {len(manifest)} entries / "
-            f"{len(icons)} icons, want 112 / 30")
+            f"{len(icons)} icons, want 111 / 29")
     dsts = {e["dst"] for e in manifest}
     with open(os.path.join(HERE, "skeleton_clash.json"),
               encoding="utf-8") as f:
