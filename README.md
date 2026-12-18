@@ -283,7 +283,7 @@ clear error (fail-closed), aligned with the CF edition.
   IPv4-first / IPv6-first / IPv4-only / IPv6-only).
 - Group icons point at this deployment's own mirror
   (`__PUBLIC_ORIGIN__/rules/icons/<name>.svg`, materialized to the
-  deployer's origin; the 30 HiClash icons are manifest entries
+  deployer's origin; the 31 group icons (29 HiClash plus Claude/GitHub) are manifest entries
   refreshed like rule files). No `external-ui-url` is emitted: the
   config never downloads a third-party dashboard UI.
 
@@ -349,10 +349,10 @@ clear error (fail-closed), aligned with the CF edition.
   - sing-box: the `rule-set` branches of
     `raw.githubusercontent.com/SagerNet/sing-geosite` and
     `SagerNet/sing-geoip` (`.srs`).
-  - Group icons: `dukangalex/HiClash` (`assets-v1`, 30 `.svg`
+  - Group icons: `dukangalex/HiClash` (`assets-v1`, 29 `.svg`, plus Claude/GitHub from this repo's `assets/icons/`
     files under `icons/` in the mirror).
-  The manifest currently carries 111 entries (82 rule files +
-  29 icons).
+  The manifest currently carries 113 entries (82 rule files +
+  31 icons).
 - **Generated configurations reference only the in-house mirror:**
   `https://<your domain>/rules/clash/...`,
   `.../rules/singbox/...`, `.../rules/icons/...`; clients refresh
@@ -414,7 +414,7 @@ Directory layout (example `/opt/subconv/`):
 ├── landing_server.py        # page service (generation, short links, rule delivery)
 ├── skeleton_clash.json      # own skeleton
 ├── skeleton_singbox.json
-├── rules_manifest.json      # rule manifest (111 items: 82 rules + 29 icons)
+├── rules_manifest.json      # rule manifest (113 items: 82 rules + 31 icons)
 ├── refresh_rules.py         # rule refresh
 ├── rules_files/             # mirror (clash/ singbox/ icons/ subdirectories)
 ├── rules_status.json        # refresh status (generated at runtime)
@@ -638,10 +638,17 @@ This project stands on the following third-party work, and nothing else:
   `GeoLite2-ASN.mmdb` geodata derives from MaxMind GeoLite2 data
   (via the MetaCubeX mirror above); GeoLite2 is a trademark of
   MaxMind, Inc., and the data is used under its license terms.
-- **Group icons** — the 30 proxy-group icons come from
+- **Group icons** — 29 of the 31 proxy-group icons come from
   [dukangalex/HiClash](https://github.com/dukangalex/HiClash)
   (`assets-v1`); they are mirrored into this deployment's own
   storage and served from the deployer's origin, unchanged.
+- **Simple Icons** — the Claude and GitHub group icons
+  (`assets/icons/Claude.svg`, `assets/icons/GitHub.svg`) are
+  built from the Claude and GitHub glyphs in
+  [Simple Icons](https://simpleicons.org/) (CC0 1.0). Claude
+  is a trademark of Anthropic and GitHub is a trademark of
+  GitHub, Inc.; the marks belong to their respective owners
+  and are used only to label the corresponding proxy groups.
 - **Page service** — single-file Python using only the standard library
   (`http.server`); zero third-party dependencies.
 - **AliDNS DoH** — queried at generation time to resolve ECH
@@ -883,7 +890,7 @@ Clash YAML 节点（如从 Mihomo 配置里复制出的一个 WireGuard 节点�
   仅 IPv4 / 仅 IPv6）。
 - 分组图标指向本部署自有镜像
   （`__PUBLIC_ORIGIN__/rules/icons/<名>.svg`，生成时替换为部署者
-  origin；29 条 HiClash 图标是清单条目、随规则文件一同刷新）。
+  origin；31 条分组图标（29 条 HiClash 加 Claude/GitHub）是清单条目、随规则文件一同刷新）。
   产物不带 `external-ui-url`：绝不下载第三方仪表盘 UI。
 
 ### 5.2 sing-box 骨架要点
@@ -935,9 +942,9 @@ Clash YAML 节点（如从 Mihomo 配置里复制出的一个 WireGuard 节点�
     geosite.dat、geoip.metadb、GeoLite2-ASN.mmdb）。
   - sing-box：`raw.githubusercontent.com/SagerNet/sing-geosite` 与
     `SagerNet/sing-geoip` 的 `rule-set` 分支（`.srs`）。
-  - 分组图标：`dukangalex/HiClash`（`assets-v1`，29 条 `.svg`，
+  - 分组图标：`dukangalex/HiClash`（`assets-v1`，29 条 `.svg`，加本仓 `assets/icons/` 的 Claude/GitHub，
     镜像内 `icons/` 子目录）。
-  清单现行 111 条（82 条规则文件 + 29 条图标）。
+  清单现行 113 条（82 条规则文件 + 31 条图标）。
 - **生成配置只引用自家镜像**：`https://<你的域名>/rules/clash/...`、
   `.../rules/singbox/...`、`.../rules/icons/...`，客户端按各自间隔
   （provider 24h、geox 7d）自动刷新，节奏由镜像新鲜度决定。
@@ -982,7 +989,7 @@ Clash YAML 节点（如从 Mihomo 配置里复制出的一个 WireGuard 节点�
 ├── landing_server.py        # 页面服务（含生成、短链、规则下发）
 ├── skeleton_clash.json      # 自有骨架
 ├── skeleton_singbox.json
-├── rules_manifest.json      # 规则清单（111 条：82 规则 + 29 图标）
+├── rules_manifest.json      # 规则清单（113 条：82 规则 + 31 图标）
 ├── refresh_rules.py         # 规则刷新
 ├── rules_files/             # 镜像（clash/ singbox/ icons/ 子目录）
 ├── rules_status.json        # 刷新状态（运行时生成）
@@ -1181,10 +1188,16 @@ sha256，与导入端重算口径一致。刻意不设 HTTP 导出端点。
   `GeoLite2-ASN.mmdb` 地理数据源自 MaxMind GeoLite2 数据（经上文
   MetaCubeX 镜像）；GeoLite2 是 MaxMind, Inc. 的商标，数据按其
   许可条款使用。
-- **分组图标**——29 条策略组图标来自
+- **分组图标**——31 条策略组图标中 29 条来自
   [dukangalex/HiClash](https://github.com/dukangalex/HiClash)
   （`assets-v1`）；镜像进本部署自有存储、由部署者 origin 原样
   下发。
+- **Simple Icons**——Claude 与 GitHub 分组图标
+  （`assets/icons/Claude.svg`、`assets/icons/GitHub.svg`）由
+  [Simple Icons](https://simpleicons.org/)（CC0 1.0）的
+  Claude、GitHub glyph 制作。Claude 为 Anthropic 的商标，
+  GitHub 为 GitHub, Inc. 的商标；商标归各自权利人所有，
+  此处仅用于标识对应的策略组。
 - **页面服务**——单文件 Python，只用标准库（`http.server`），
   零第三方依赖。
 - **阿里 DNS 的 DoH**——生成时查询它解析 ECH 配置。

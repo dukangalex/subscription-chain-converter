@@ -650,28 +650,42 @@ def check_region_and_mirror(ls):
                     f"plain-singbox: {o.get('tag')} tcp_keep_alive "
                     f"missing: {o.get('tcp_keep_alive')}/"
                     f"{o.get('tcp_keep_alive_interval')}")
-    # Icon mirror manifest: 82 rule files + 29 icons.
+    # Icon mirror manifest: 82 rule files + 31 icons.
     with open(os.path.join(HERE, "rules_manifest.json"),
               encoding="utf-8") as f:
         manifest = json.load(f)
     icons = [e for e in manifest if e["dst"].startswith("icons/")]
-    if len(manifest) != 111 or len(icons) != 29:
+    if len(manifest) != 113 or len(icons) != 31:
         failures.append(
             f"mirror: manifest {len(manifest)} entries / "
-            f"{len(icons)} icons, want 111 / 29")
+            f"{len(icons)} icons, want 113 / 31")
     dsts = {e["dst"] for e in manifest}
     with open(os.path.join(HERE, "skeleton_clash.json"),
               encoding="utf-8") as f:
         sk = json.load(f)
     for g in sk.get("proxy-groups") or []:
         icon = str(g.get("icon") or "")
-        if icon:
-            rel = icon.replace("__PUBLIC_ORIGIN__/rules/", "")
-            if rel not in dsts:
-                failures.append(f"mirror: skeleton icon {rel} "
-                                "not in manifest")
+        if not icon:
+            failures.append(f"mirror: skeleton group {g.get('name')} "
+                            "has no icon")
+            continue
+        rel = icon.replace("__PUBLIC_ORIGIN__/rules/", "")
+        if rel not in dsts:
+            failures.append(f"mirror: skeleton icon {rel} "
+                            "not in manifest")
+    by_name = {g.get("name"): str(g.get("icon") or "")
+               for g in sk.get("proxy-groups") or []}
+    if by_name.get("Claude") != \
+            "__PUBLIC_ORIGIN__/rules/icons/Claude.svg":
+        failures.append(f"mirror: Claude icon {by_name.get('Claude')} "
+                        "is not Claude.svg")
+    if by_name.get("GitHub") != \
+            "__PUBLIC_ORIGIN__/rules/icons/GitHub.svg":
+        failures.append(f"mirror: GitHub icon {by_name.get('GitHub')} "
+                        "is not GitHub.svg")
     for name in ("Auto.svg", "WorldMap.svg", "Available.svg",
-                 "Airport.svg", "Server.svg"):
+                 "Airport.svg", "Server.svg", "Claude.svg",
+                 "GitHub.svg"):
         if "icons/" + name not in dsts:
             failures.append(f"mirror: icons/{name} not in manifest")
     # refresh_rules validation: .srs magic at any size, .svg shape.

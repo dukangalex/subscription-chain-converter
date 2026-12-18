@@ -353,7 +353,8 @@
    "proxies": [
     "链式落地-自动选择",
     "@EXITS@"
-   ]
+   ],
+   "icon": "__PUBLIC_ORIGIN__/rules/icons/Server.svg"
   },
   {
    "name": "链式落地-自动选择",
@@ -368,7 +369,8 @@
    "hidden": true,
    "proxies": [
     "@EXITS@"
-   ]
+   ],
+   "icon": "__PUBLIC_ORIGIN__/rules/icons/Auto.svg"
   },
   {
    "name": "链式入口",
@@ -377,7 +379,8 @@
    "proxies": [
     "链式入口-自动选择",
     "@ENTRIES@"
-   ]
+   ],
+   "icon": "__PUBLIC_ORIGIN__/rules/icons/Airport.svg"
   },
   {
    "name": "链式入口-自动选择",
@@ -392,7 +395,8 @@
    "hidden": true,
    "proxies": [
     "@ENTRIES@"
-   ]
+   ],
+   "icon": "__PUBLIC_ORIGIN__/rules/icons/Auto.svg"
   },
   {
    "interval": 600,
@@ -528,7 +532,7 @@
     "链式落地"
    ],
    "default-selected": "美国",
-   "icon": "__PUBLIC_ORIGIN__/rules/icons/Proxy.svg"
+   "icon": "__PUBLIC_ORIGIN__/rules/icons/Claude.svg"
   },
   {
    "interval": 600,
@@ -561,7 +565,7 @@
     "自动选择",
     "链式落地"
    ],
-   "icon": "__PUBLIC_ORIGIN__/rules/icons/Proxy.svg"
+   "icon": "__PUBLIC_ORIGIN__/rules/icons/GitHub.svg"
   },
   {
    "interval": 600,
