@@ -39,7 +39,7 @@ BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
 GROUP_TYPES = {"selector", "urltest"}
 BUILTIN_TYPES = {"direct", "block", "dns"}
 PAGE_PORT = int(os.environ.get("SUBPAGE_PORT", "18081"))
-APP_VERSION = "1.3.40"
+APP_VERSION = "1.3.41"
 # ------------------------------------------------------------- URI -> node
 def _unq(s):
     return urllib.parse.unquote(s or "")
@@ -307,9 +307,14 @@ def _wg_peers_of(node):
         if psk:
             peer["pre-shared-key"] = psk
         allowed = pr.get("allowed-ips") or node.get("allowed-ips")
+        # Default allowed-ips follows the interface address
+        # families: an IPv6-only interface must not invent a
+        # 0.0.0.0/0 route it has no IPv4 source address for.
         peer["allowed-ips"] = [str(x) for x in allowed] \
             if isinstance(allowed, list) and allowed else \
-            ["0.0.0.0/0"] + (["::/0"] if node.get("ipv6") else [])
+            (["0.0.0.0/0"] if node.get("ip")
+             or not node.get("ipv6") else []) + \
+            (["::/0"] if node.get("ipv6") else [])
         res = _wg_reserved(pr.get("reserved", node.get("reserved")))
         if res:
             peer["reserved"] = res
@@ -322,6 +327,33 @@ def _wg_peers_of(node):
             peer["persistent-keepalive"] = ka
         peers.append(peer)
     return peers
+
+
+def _wg_addr_private(a):
+    """Multi-Address .conf files (ULA + public /64 side by side)
+    must not let a private address win the single-value fields
+    (Mihomo ip/ipv6, Surge self-ip, Loon interface-ip): the public
+    address is the exit source, ULA/private only fills in when it
+    is the sole address of its family."""
+    bare = str(a).split("/")[0].strip().lower()
+    if ":" in bare:
+        try:
+            h = int(bare.split(":")[0] or "0", 16)
+        except ValueError:
+            h = 0
+        return (h & 0xFE00) == 0xFC00 or (h & 0xFFC0) == 0xFE80 \
+            or bare == "::1"
+    p = bare.split(".")
+    if len(p) != 4:
+        return False
+    try:
+        p = [int(x) for x in p]
+    except ValueError:
+        return False
+    return p[0] in (10, 127) or (p[0] == 172 and 16 <= p[1] <= 31) \
+        or (p[0] == 192 and p[1] == 168) \
+        or (p[0] == 100 and 64 <= p[1] <= 127) \
+        or (p[0] == 169 and p[1] == 254)
 
 
 def _wg_normalize(node):
@@ -351,6 +383,20 @@ def _wg_normalize(node):
         node["ip"] = str(node["ip"]).split("/")[0]
     if node.get("ipv6"):
         node["ipv6"] = str(node["ipv6"]).split("/")[0]
+    addrs = node.get("_addresses") or []
+    if len(addrs) > 1:
+        # Public before private within each family, family order
+        # of first appearance preserved; sing-box/v2ray keep every
+        # address, single-value fields pick the family head.
+        fam_rank = {}
+        for a in addrs:
+            f = 6 if ":" in str(a) else 4
+            fam_rank.setdefault(f, len(fam_rank))
+        node["_addresses"] = [str(a) for _, a in sorted(
+            enumerate(addrs),
+            key=lambda ia: (fam_rank[6 if ":" in str(ia[1]) else 4],
+                            1 if _wg_addr_private(ia[1]) else 0,
+                            ia[0]))]
     for a in node.get("_addresses") or []:
         if ":" in a and not node.get("ipv6"):
             node["ipv6"] = a.split("/")[0]
@@ -3381,7 +3427,7 @@ footer a{color:#5eead4}
 <p class="note">链式边界明示：链式全程入口到出口，IPv4 不绕入口。Loon 必须选「⛓ 链式代理」才是真链式，单独选「链式落地」会绕过入口、只走出口单跳。V2Ray 分享链接表达不了链式，/v/ 链式链接降级为出口节点的明文链接集，入口不参与。纯 IPv6 出口接 IPv4 目标只靠出口自带的 NAT64（节点自身的 dns / remote-dns-resolve / allowed-ips 等字段原样保留）；产物不注入公共 DNS64/NAT64，没有自有 NAT64 就不通，且不回落入口，IP 字面量 IPv4 也不通。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.40 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.41 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3618,7 +3664,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.40";
+  var CURVER="1.3.41";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
