@@ -37,7 +37,8 @@ function sniOf(node) {
 }
 
 function wsHostOf(node) {
-  return ((node["ws-opts"] || {}).headers || {}).Host || "";
+  const h = (node["ws-opts"] || {}).headers || {};
+  return h.Host || h.host || "";
 }
 
 function wsPathOf(node) {

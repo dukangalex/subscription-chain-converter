@@ -730,6 +730,197 @@ def check_region_and_mirror(ls):
     return failures
 
 
+def check_single_node_shapes(ls, failures):
+    """Single-node shape defects (2026-12-19 audit), mirrored with
+    the CF smoke block: TUIC link password, bare sing-box outbound
+    (JSON / array / YAML), indented YAML paste, reserved group name
+    as node name, socks5 sing-box emit, lowercase ws-opts host."""
+    import base64
+    import yaml
+    uuid = "11111111-1111-1111-1111-111111111111"
+
+    def clash_of(items):
+        body, _ = ls.build_config("clash", items,
+                                  origin="https://check.test")
+        cfg = yaml.safe_load(body)
+        return {x.get("name"): x for x in cfg.get("proxies") or []
+                if isinstance(x, dict) and x.get("name")}
+
+    def sb_of(items):
+        body, _ = ls.build_config("singbox", items,
+                                  origin="https://check.test")
+        cfg = json.loads(body)
+        return {x.get("tag"): x for x in cfg.get("outbounds") or []
+                if isinstance(x, dict) and x.get("tag")}
+
+    def expect(label, cond, extra=""):
+        if not cond:
+            failures.append(f"single/{label}: {extra}")
+
+    # 1. TUIC share link password.
+    tuic = (f"tuic://{uuid}:tuicpw@tuic.example.com:443"
+            "?sni=tuic.example.com#TuicNode")
+    node = clash_of(tuic).get("TuicNode") or {}
+    expect("tuic clash password",
+           node.get("uuid") == uuid
+           and node.get("password") == "tuicpw", node)
+    ob = sb_of(tuic).get("TuicNode") or {}
+    expect("tuic singbox password",
+           ob.get("password") == "tuicpw", ob)
+    body, _ = ls._plain_convert("v2ray", tuic)
+    v2 = base64.b64decode(body).decode("utf-8", "replace")
+    expect("tuic v2ray round-trip",
+           f"tuic://{uuid}:tuicpw@" in v2, v2.strip())
+
+    # 2. Bare sing-box outbound: JSON, array, YAML.
+    sb_single = json.dumps({
+        "type": "vless", "tag": "SbSingle",
+        "server": "sb.example.com", "server_port": 443,
+        "uuid": uuid,
+        "tls": {"enabled": True, "server_name": "sb.example.com"},
+        "transport": {"type": "ws", "path": "/ws",
+                      "headers": {"host": "ws.example.com"}}})
+    node = clash_of(sb_single).get("SbSingle") or {}
+    expect("sb json outbound clash node",
+           node.get("port") == 443
+           and node.get("network") == "ws"
+           and node.get("tls") is True
+           and "tag" not in node and "server_port" not in node
+           and "transport" not in node, node)
+    headers = (node.get("ws-opts") or {}).get("headers") or {}
+    expect("sb json ws host folded",
+           headers.get("Host") == "ws.example.com"
+           and "host" not in headers, headers)
+    sb_arr = json.dumps([{
+        "type": "shadowsocks", "tag": "SbArr",
+        "server": "arr.example.com", "server_port": 8388,
+        "method": "aes-256-gcm", "password": "pw"}])
+    node = clash_of(sb_arr).get("SbArr") or {}
+    expect("sb json array clash ss node",
+           node.get("type") == "ss" and node.get("port") == 8388
+           and node.get("cipher") == "aes-256-gcm"
+           and node.get("password") == "pw", node)
+    sb_yaml = "\n".join([
+        "type: vless", "tag: SbYaml", "server: sby.example.com",
+        "server_port: 443", f"uuid: {uuid}",
+        "tls:", "  enabled: true",
+        "  server_name: sby.example.com",
+        "transport:", "  type: ws", "  path: /ws",
+        "  headers:", "    host: wsy.example.com"])
+    node = clash_of(sb_yaml).get("SbYaml") or {}
+    headers = (node.get("ws-opts") or {}).get("headers") or {}
+    expect("sb yaml outbound clash node",
+           node.get("port") == 443
+           and node.get("network") == "ws"
+           and headers.get("Host") == "wsy.example.com"
+           and "server_port" not in node, node)
+
+    # 3. Indented YAML paste.
+    indented_list = "\n".join([
+        "  - name: IndentA", "    type: vless",
+        "    server: a.example.com", "    port: 443",
+        f"    uuid: {uuid}",
+        "  - name: IndentB", "    type: ss",
+        "    server: b.example.com", "    port: 8388",
+        "    cipher: aes-256-gcm", "    password: pw"])
+    got = clash_of(indented_list)
+    expect("indented yaml list",
+           (got.get("IndentA") or {}).get("type") == "vless"
+           and (got.get("IndentB") or {}).get("type") == "ss"
+           and (got.get("IndentB") or {}).get("port") == 8388,
+           sorted(got))
+    indented_single = "\n".join([
+        "  - name: IndentSingle", "    type: vless",
+        "    server: c.example.com", "    port: 443",
+        f"    uuid: {uuid}"])
+    got = clash_of(indented_single)
+    expect("indented yaml single item",
+           (got.get("IndentSingle") or {}).get("server")
+           == "c.example.com", sorted(got))
+    indented_map = "\n".join([
+        "  name: IndentMap", "  type: vless",
+        "  server: d.example.com", "  port: 443",
+        f"  uuid: {uuid}"])
+    got = clash_of(indented_map)
+    expect("indented yaml single mapping",
+           (got.get("IndentMap") or {}).get("server")
+           == "d.example.com", sorted(got))
+
+    # 4. Reserved group names as node names.
+    reserved = "\n".join([
+        "proxies:",
+        f"  - {{name: 自动选择, type: vless, "
+        f"server: r1.example.com, port: 443, uuid: {uuid}}}",
+        f"  - {{name: 默认代理, type: vless, "
+        f"server: r2.example.com, port: 443, uuid: {uuid}}}",
+        f"  - {{name: GLOBAL, type: vless, "
+        f"server: r3.example.com, port: 443, uuid: {uuid}}}"])
+    got = clash_of(reserved)
+    expect("reserved names clash",
+           all(k in got for k in
+               ("节点-自动选择", "节点-默认代理", "节点-GLOBAL")),
+           sorted(got))
+    got = sb_of(reserved)
+    expect("reserved names singbox",
+           all(k in got for k in
+               ("节点-自动选择", "节点-默认代理", "节点-GLOBAL")),
+           sorted(got))
+
+    # 5. socks5 sing-box emit; ssr explicit error.
+    socks = "\n".join([
+        "name: SocksNode", "type: socks5",
+        "server: socks.example.com", "port: 1080",
+        "username: su", "password: sp"])
+    ob = sb_of(socks).get("SocksNode") or {}
+    expect("socks5 singbox outbound",
+           ob.get("type") == "socks"
+           and ob.get("version") == "5"
+           and ob.get("server_port") == 1080
+           and ob.get("username") == "su"
+           and ob.get("password") == "sp", ob)
+    ssr = "\n".join([
+        "name: SsrNode", "type: ssr", "server: ssr.example.com",
+        "port: 8388", "cipher: aes-256-gcm", "password: pw",
+        "protocol: origin", "obfs: plain"])
+    try:
+        ls.build_config("singbox", ssr,
+                        origin="https://check.test")
+        expect("ssr singbox explicit error", False,
+               "no error raised")
+    except ValueError as e:
+        expect("ssr singbox explicit error",
+               "没有可用节点" in str(e), e)
+
+    # 6. Lowercase ws-opts host, YAML and JSON entrances.
+    ws_yaml = "\n".join([
+        "name: WsYaml", "type: vless", "server: w.example.com",
+        "port: 443", f"uuid: {uuid}", "network: ws",
+        "ws-opts:", "  path: /ws", "  headers:",
+        "    host: wshost.example.com"])
+    node = clash_of(ws_yaml).get("WsYaml") or {}
+    headers = (node.get("ws-opts") or {}).get("headers") or {}
+    expect("ws yaml host folded",
+           headers.get("Host") == "wshost.example.com"
+           and "host" not in headers, headers)
+    ob = sb_of(ws_yaml).get("WsYaml") or {}
+    expect("ws yaml singbox transport Host",
+           ((ob.get("transport") or {}).get("headers") or {})
+           .get("Host") == "wshost.example.com", ob)
+    ws_json = json.dumps({
+        "name": "WsJson", "type": "vless",
+        "server": "wj.example.com", "port": 443, "uuid": uuid,
+        "network": "ws",
+        "ws-opts": {"path": "/ws",
+                    "headers": {"host": "wjhost.example.com"}}})
+    node = clash_of(ws_json).get("WsJson") or {}
+    headers = (node.get("ws-opts") or {}).get("headers") or {}
+    expect("ws json host folded",
+           headers.get("Host") == "wjhost.example.com"
+           and "host" not in headers, headers)
+    if not failures:
+        print("OK: single-node shape checks pass")
+
+
 def check_paths():
     sys.path.insert(0, HERE)
     os.chdir(HERE)
@@ -754,6 +945,7 @@ def check_paths():
     else:
         _audit_singbox(sksb, "singbox/own", body, failures)
     failures += check_region_and_mirror(ls)
+    check_single_node_shapes(ls, failures)
     return failures
 
 

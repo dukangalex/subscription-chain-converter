@@ -39,7 +39,7 @@ BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
 GROUP_TYPES = {"selector", "urltest"}
 BUILTIN_TYPES = {"direct", "block", "dns"}
 PAGE_PORT = int(os.environ.get("SUBPAGE_PORT", "18081"))
-APP_VERSION = "1.3.41"
+APP_VERSION = "1.3.42"
 # ------------------------------------------------------------- URI -> node
 def _unq(s):
     return urllib.parse.unquote(s or "")
@@ -759,8 +759,12 @@ def parse_uri(line):
                 node["skip-cert-verify"] = True
             return node
         if scheme == "tuic":
+            # tuic://uuid:password@host — urlparse username is only
+            # the uuid; the password lives in u.password. The
+            # partition fallback covers an encoded colon in userinfo.
             user = _unq(u.username or "")
-            uuid, _, pwd = user.partition(":")
+            uuid, _, user_pwd = user.partition(":")
+            pwd = _unq(u.password) if u.password else user_pwd
             node = {"name": name, "type": "tuic", "server": host,
                     "port": port or 443, "uuid": uuid, "password": pwd}
             if q.get("sni"):
@@ -983,8 +987,8 @@ def sb_to_node(o):
             if o.get("reserved"):
                 node["reserved"] = o["reserved"]
         return _wg_normalize(node)
-    node = {"name": o.get("tag"), "type": t, "server": o.get("server"),
-            "port": o.get("server_port")}
+    node = {"name": o.get("tag") or t, "type": t,
+            "server": o.get("server"), "port": o.get("server_port")}
     tls = o.get("tls") or {}
     if tls.get("enabled"):
         node["tls"] = True
@@ -1004,7 +1008,9 @@ def sb_to_node(o):
         ws = {}
         if tr.get("path"):
             ws["path"] = tr["path"]
-        host = (tr.get("headers") or {}).get("Host")
+        hdrs = tr.get("headers") or {}
+        host = hdrs.get("Host") or next(
+            (v for k, v in hdrs.items() if k.lower() == "host"), None)
         if host:
             ws["headers"] = {"Host": host}
         if ws:
@@ -1033,6 +1039,17 @@ def sb_to_node(o):
             node["congestion-controller"] = o["congestion_control"]
         if o.get("udp_relay_mode"):
             node["udp-relay-mode"] = o["udp_relay_mode"]
+    if t == "socks":
+        node["type"] = "socks5"
+        if o.get("username"):
+            node["username"] = o["username"]
+        if o.get("password"):
+            node["password"] = o["password"]
+    if t == "http":
+        if o.get("username"):
+            node["username"] = o["username"]
+        if o.get("password"):
+            node["password"] = o["password"]
     if t == "hysteria2":
         node["password"] = o.get("password") or o.get("auth")
         ob = o.get("obfs")
@@ -1049,8 +1066,118 @@ def sb_to_node(o):
 
 
 # ---------------------------------------------------------------- gathering
+def _is_sb_outbound(o):
+    """A sing-box outbound pasted on its own (or in a bare array),
+    told apart from a Clash node by its sing-box-only fields:
+    server_port / tag / tls-as-dict / transport. A Clash node
+    carries name/port and tls as a boolean, none of these."""
+    if not isinstance(o, dict) or not o.get("type"):
+        return False
+    if not o.get("server") and not (
+            o.get("type") == "wireguard"
+            and isinstance(o.get("peers"), list)):
+        return False
+    return ("server_port" in o or "tag" in o
+            or isinstance(o.get("tls"), dict) or "transport" in o)
+
+
+def _node_or_sb(o):
+    return sb_to_node(o) if _is_sb_outbound(o) else o
+
+
+def _dedent_candidates(text):
+    """Dedent retries for a YAML fragment copied out of an indented
+    config (e.g. the lines under proxies:). The paste path strips
+    the whole item, which removes the first line's indent but
+    leaves the rest, so besides the plain common-prefix dedent we
+    also rebuild the alignment the strip destroyed: shift the
+    remaining lines left so list items / mapping keys line up with
+    the first line again."""
+    lines = text.splitlines()
+    non_empty = [l for l in lines if l.strip()]
+    if len(non_empty) < 2:
+        return []
+
+    def indent_of(line):
+        return line[:len(line) - len(line.lstrip(" \t"))]
+
+    def common_prefix(arr):
+        pre = indent_of(arr[0])
+        for line in arr[1:]:
+            ind = indent_of(line)
+            i = 0
+            while i < len(pre) and i < len(ind) and pre[i] == ind[i]:
+                i += 1
+            pre = pre[:i]
+            if not pre:
+                break
+        return pre
+
+    out = []
+
+    def push(cand):
+        if cand and cand != text and cand not in out:
+            out.append(cand)
+
+    pre = common_prefix(non_empty)
+    if pre:
+        push("\n".join(
+            l[len(pre):] if l.startswith(pre) else l for l in lines))
+    first_idx = next(i for i, l in enumerate(lines) if l.strip())
+    rest = [l for l in lines[first_idx + 1:] if l.strip()]
+    if rest:
+        rest_pre = common_prefix(rest)
+        first = lines[first_idx].lstrip()
+        shift = 0
+        if re.match(r"-(\s|$)", first):
+            dash_at_common = any(
+                indent_of(l) == rest_pre
+                and re.match(r"-(\s|$)", l.lstrip()) for l in rest)
+            shift = len(rest_pre) if dash_at_common \
+                else len(rest_pre) - 2
+        elif re.match(r"[^:\s][^:]*:(\s|$)", first):
+            shift = len(rest_pre)
+        if shift > 0 and all(len(indent_of(l)) >= shift for l in rest):
+            push("\n".join(
+                l if i <= first_idx or not l.strip() else l[shift:]
+                for i, l in enumerate(lines)))
+    return out
+
+
+def _classify_yaml(text, depth=0):
+    import yaml
+    doc = yaml.safe_load(text)
+    if isinstance(doc, list):
+        items = [o for o in doc if isinstance(o, dict)
+                 and o.get("type")
+                 and (o.get("server") or _is_sb_outbound(o))]
+        if items:
+            return [_node_or_sb(o) for o in items]
+    if isinstance(doc, dict) and doc.get("type") and (
+            doc.get("server") or _is_sb_outbound(doc)):
+        # Single pasted node without the proxies: wrapper — or one
+        # sing-box outbound, which _node_or_sb converts.
+        return [_node_or_sb(doc)]
+    if isinstance(doc, dict) and doc.get("proxies"):
+        return [_node_or_sb(p) for p in doc["proxies"]
+                if isinstance(p, dict)]
+    if isinstance(doc, dict) and doc.get("proxy-providers") \
+            and depth < 2:
+        # Full Mihomo configs often carry nodes only via providers:
+        # resolve each provider URL and gather its nodes instead.
+        nodes = []
+        for pv in (doc["proxy-providers"] or {}).values():
+            url = (pv or {}).get("url")
+            if url:
+                nodes += _nodes_from_url(url, depth + 1)
+        if nodes:
+            return nodes
+    return []
+
+
 def _classify_text(text, depth=0):
     """Return a list of node dicts from raw subscription content."""
+    original = text
     text = text.strip()
     if not text:
         return []
@@ -1065,9 +1192,9 @@ def _classify_text(text, depth=0):
             masque_node = _parse_warp_masque_account(doc)
             if masque_node:
                 return [masque_node]
-            if isinstance(doc, dict) and doc.get("type") \
-                    and doc.get("server"):
-                return [doc]
+            if isinstance(doc, dict) and doc.get("type") and (
+                    doc.get("server") or _is_sb_outbound(doc)):
+                return [_node_or_sb(doc)]
             if isinstance(doc, dict) and (doc.get("outbounds")
                                           or doc.get("endpoints")):
                 leaves = [o for o in doc.get("outbounds") or []
@@ -1081,32 +1208,15 @@ def _classify_text(text, depth=0):
                     return nodes
         except Exception:
             pass
-    try:
-        import yaml
-        doc = yaml.safe_load(text)
-        if isinstance(doc, list):
-            items = [o for o in doc if isinstance(o, dict)
-                     and o.get("type") and o.get("server")]
-            if items:
-                return items
-        if isinstance(doc, dict) and doc.get("type") \
-                and doc.get("server"):
-            # Single pasted node without the proxies: wrapper.
-            return [doc]
-        if isinstance(doc, dict) and doc.get("proxies"):
-            return [p for p in doc["proxies"] if isinstance(p, dict)]
-        if isinstance(doc, dict) and doc.get("proxy-providers") and depth < 2:
-            # Full Mihomo configs often carry nodes only via providers:
-            # resolve each provider URL and gather its nodes instead.
-            nodes = []
-            for pv in (doc["proxy-providers"] or {}).values():
-                url = (pv or {}).get("url")
-                if url:
-                    nodes += _nodes_from_url(url, depth + 1)
+    for cand in dict.fromkeys(
+            [text] + _dedent_candidates(original)
+            + _dedent_candidates(text)):
+        try:
+            nodes = _classify_yaml(cand, depth)
             if nodes:
                 return nodes
-    except Exception:
-        pass
+        except Exception:
+            continue
     try:
         decoded = _b64d(text).decode("utf-8", "replace")
         if "://" in decoded or "proxies:" in decoded or \
@@ -1168,6 +1278,27 @@ def _nodes_from_url(url, depth, sink=None):
     return []
 
 
+def _ws_host_normalize(node):
+    """ws-opts headers arrive with a lowercase host key from some
+    providers / pasted YAML+JSON; Mihomo and the emitters key on
+    Host, so fold any case variant into Host here — the one layer
+    every entrance (link / YAML / JSON) passes through."""
+    ws = node.get("ws-opts")
+    if not isinstance(ws, dict) or not isinstance(
+            ws.get("headers"), dict):
+        return node
+    keys = [k for k in ws["headers"]
+            if k != "Host" and k.lower() == "host"]
+    if not keys:
+        return node
+    headers = dict(ws["headers"])
+    if "Host" not in headers:
+        headers["Host"] = headers[keys[0]]
+    for k in keys:
+        del headers[k]
+    return {**node, "ws-opts": {**ws, "headers": headers}}
+
+
 def gather(items, sink=None):
     nodes, seen = [], {}
     for item in items.split("|")[:50]:
@@ -1198,6 +1329,7 @@ def gather(items, sink=None):
             n = _obfs_normalize(_wg_normalize(n))
             if n is None:
                 continue
+            n = _ws_host_normalize(n)
             if any(isinstance(n.get(k), str)
                    and n[k].strip().lower() in ("none", "null")
                    for k in ("username", "password")):
@@ -1246,7 +1378,8 @@ def _transport_sb(node):
     if net == "ws":
         ws = node.get("ws-opts") or {}
         tr = {"type": "ws", "path": ws.get("path") or "/"}
-        host = (ws.get("headers") or {}).get("Host")
+        hdrs = ws.get("headers") or {}
+        host = hdrs.get("Host") or hdrs.get("host")
         if host:
             tr["headers"] = {"Host": host}
         return tr
@@ -1360,6 +1493,13 @@ def sb_emit(node):
             ob["password"] = node["password"]
         if node.get("tls"):
             ob["tls"] = _tls_sb(node)
+    elif t in ("socks5", "socks"):
+        ob["type"] = "socks"
+        ob["version"] = "5"
+        if node.get("username"):
+            ob["username"] = node["username"]
+        if node.get("password"):
+            ob["password"] = node["password"]
     else:
         raise ValueError(f"unsupported node type for sing-box: {t}")
     return ob
@@ -1756,6 +1896,12 @@ def _clash_region_groups(pairs, url, interval, lazy, timeout,
 def _keep_plain_node(name):
     if STRONG_INFO.search(name):
         return False
+    # An exact reserved group name (e.g. a node literally named
+    # 自动选择, whose 选择 trips EXCLUDE_FILTER) is a real node, not
+    # an info notice: keep it and let _prepare_plain_nodes rename
+    # it to 节点-<name> like 默认代理 / GLOBAL.
+    if name in RESERVED_NAMES:
+        return True
     if _matched_regions(name)[0]:
         return True
     return not EXCLUDE_FILTER.search(name)
@@ -3427,7 +3573,7 @@ footer a{color:#5eead4}
 <p class="note">链式边界明示：链式全程入口到出口，IPv4 不绕入口。Loon 必须选「⛓ 链式代理」才是真链式，单独选「链式落地」会绕过入口、只走出口单跳。V2Ray 分享链接表达不了链式，/v/ 链式链接降级为出口节点的明文链接集，入口不参与。纯 IPv6 出口接 IPv4 目标只靠出口自带的 NAT64（节点自身的 dns / remote-dns-resolve / allowed-ips 等字段原样保留）；产物不注入公共 DNS64/NAT64，没有自有 NAT64 就不通，且不回落入口，IP 字面量 IPv4 也不通。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.41 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.42 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3664,7 +3810,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.41";
+  var CURVER="1.3.42";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
