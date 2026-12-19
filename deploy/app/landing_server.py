@@ -39,7 +39,7 @@ BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
 GROUP_TYPES = {"selector", "urltest"}
 BUILTIN_TYPES = {"direct", "block", "dns"}
 PAGE_PORT = int(os.environ.get("SUBPAGE_PORT", "18081"))
-APP_VERSION = "1.3.39"
+APP_VERSION = "1.3.40"
 # ------------------------------------------------------------- URI -> node
 def _unq(s):
     return urllib.parse.unquote(s or "")
@@ -381,6 +381,58 @@ def _wg_normalize(node):
             node["mtu"] = int(node["mtu"])
         except (TypeError, ValueError):
             node["mtu"] = 1280
+    return node
+
+
+def _obfs_normalize(node):
+    """Obfuscation normalization, applied in gather() so the
+    share-link, Clash YAML and sing-box JSON entrances share one
+    rule. Providers hand out obfs=none (any case) for "no
+    obfuscation"; Mihomo treats any obfs value as enabled and then
+    demands an obfs password, so one such node rejects the whole
+    config ("missing obfs password"). none/empty therefore strips
+    obfs + obfs-password + obfs-opts. A real obfs type (salamander)
+    without a password can never connect and would poison every
+    output format, so the node is dropped like other unusable
+    nodes (a pool left empty errors explicitly at the builders).
+    Snell obfs-opts mode none strips the same way; http/tls stay.
+    Returns None for a dropped node."""
+    t = str(node.get("type") or "").lower()
+
+    def off(v):
+        return str(v if v is not None else "").strip().lower() \
+            in ("", "none", "null")
+
+    if t in ("hysteria2", "hy2"):
+        obfs = node.get("obfs")
+        pw = node.get("obfs-password")
+        if isinstance(obfs, dict):
+            if pw is None:
+                pw = obfs.get("password")
+            obfs = obfs.get("type")
+        if off(obfs):
+            node.pop("obfs", None)
+            node.pop("obfs-password", None)
+            node.pop("obfs-opts", None)
+            return node
+        if pw is None or str(pw) == "":
+            return None
+        node["obfs"] = str(obfs).strip().lower()
+        node["obfs-password"] = pw
+        node.pop("obfs-opts", None)
+        return node
+    if t == "snell":
+        opts = node.get("obfs-opts")
+        opts = opts if isinstance(opts, dict) else None
+        mode = opts.get("mode") if opts else node.get("obfs")
+        if off(mode):
+            node.pop("obfs", None)
+            node.pop("obfs-opts", None)
+            return node
+        node["obfs-opts"] = {**(opts or {}),
+                             "mode": str(mode).strip().lower()}
+        node.pop("obfs", None)
+        return node
     return node
 
 
@@ -937,9 +989,16 @@ def sb_to_node(o):
             node["udp-relay-mode"] = o["udp_relay_mode"]
     if t == "hysteria2":
         node["password"] = o.get("password") or o.get("auth")
-        if o.get("obfs", {}).get("password"):
-            node["obfs"] = o["obfs"].get("type") or "salamander"
-            node["obfs-password"] = o["obfs"]["password"]
+        ob = o.get("obfs")
+        if isinstance(ob, dict) and ob:
+            # Keep type/password verbatim (incl. type none and a
+            # missing password); _obfs_normalize in gather()
+            # strips or drops.
+            node["obfs"] = ob.get("type") or "salamander"
+            if ob.get("password"):
+                node["obfs-password"] = ob["password"]
+        elif isinstance(ob, str) and ob:
+            node["obfs"] = ob
     return node
 
 
@@ -1090,7 +1149,9 @@ def gather(items, sink=None):
         for n in found:
             if not n.get("server") or not n.get("type"):
                 continue
-            n = _wg_normalize(n)
+            n = _obfs_normalize(_wg_normalize(n))
+            if n is None:
+                continue
             if any(isinstance(n.get(k), str)
                    and n[k].strip().lower() in ("none", "null")
                    for k in ("username", "password")):
@@ -1233,9 +1294,10 @@ def sb_emit(node):
     elif t in ("hysteria2", "hy2"):
         ob["type"] = "hysteria2"
         ob["password"] = node.get("password") or ""
-        if node.get("obfs"):
+        if node.get("obfs") and node.get("obfs-password") and \
+                str(node["obfs"]).strip().lower() != "none":
             ob["obfs"] = {"type": node["obfs"],
-                          "password": node.get("obfs-password") or ""}
+                          "password": node["obfs-password"]}
         tls = {"enabled": True}
         if node.get("sni"):
             tls["server_name"] = node["sni"]
@@ -3319,7 +3381,7 @@ footer a{color:#5eead4}
 <p class="note">链式边界明示：链式全程入口到出口，IPv4 不绕入口。Loon 必须选「⛓ 链式代理」才是真链式，单独选「链式落地」会绕过入口、只走出口单跳。V2Ray 分享链接表达不了链式，/v/ 链式链接降级为出口节点的明文链接集，入口不参与。纯 IPv6 出口接 IPv4 目标只靠出口自带的 NAT64（节点自身的 dns / remote-dns-resolve / allowed-ips 等字段原样保留）；产物不注入公共 DNS64/NAT64，没有自有 NAT64 就不通，且不回落入口，IP 字面量 IPv4 也不通。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.39 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.40 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3556,7 +3618,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.39";
+  var CURVER="1.3.40";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
