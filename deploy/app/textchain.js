@@ -513,8 +513,12 @@ function nodeToShareLink(node) {
       : "";
   };
   if (t === "ss" || t === "shadowsocks") {
-    const cred = b64UrlText(
-      `${node.cipher || "aes-256-gcm"}:${node.password || ""}`);
+    // SIP022: 2022 methods must use plain method:password userinfo
+    // (password percent-encoded), never base64.
+    const cipher = node.cipher || "aes-256-gcm";
+    const cred = cipher.startsWith("2022-")
+      ? `${cipher}:${encodeURIComponent(node.password || "")}`
+      : b64UrlText(`${cipher}:${node.password || ""}`);
     const plugin = ssPluginSip002(node);
     return `ss://${cred}@${host}:${port}` +
       (plugin ? "/?plugin=" + encodeURIComponent(plugin) : "") + frag;

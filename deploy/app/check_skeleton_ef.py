@@ -757,6 +757,27 @@ def check_single_node_shapes(ls, failures):
         if not cond:
             failures.append(f"single/{label}: {extra}")
 
+
+    # ss2022 (SIP022): plain method:password userinfo, password kept.
+    _k16 = "AAECAwQFBgcICQoLDA0ODw=="
+    _k32 = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+    for _cipher, _key, _name in (
+            ("2022-blake3-aes-128-gcm", _k16, "SS2022A"),
+            ("2022-blake3-aes-256-gcm", _k32, "SS2022B"),
+            ("2022-blake3-chacha20-poly1305", _k32, "SS2022C"),
+            ("aes-256-gcm", "plainpw", "SSPlain")):
+        import urllib.parse as _up
+        _link = (f"ss://{_cipher}:{_up.quote(_key, safe='')}"
+                 f"@a.example.com:8388#{_name}")
+        _node = clash_of(_link).get(_name) or {}
+        expect(f"ss2022-clash-{_name}",
+               _node.get("cipher") == _cipher
+               and _node.get("password") == _key, str(_node))
+        _ob = sb_of(_link).get(_name) or {}
+        expect(f"ss2022-singbox-{_name}",
+               _ob.get("method") == _cipher
+               and _ob.get("password") == _key, str(_ob))
+
     # 1. TUIC share link password.
     tuic = (f"tuic://{uuid}:tuicpw@tuic.example.com:443"
             "?sni=tuic.example.com#TuicNode")
