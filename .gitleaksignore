@@ -1,0 +1,5 @@
+# Known test-fixture / upstream-example fingerprints from full-history
+# gitleaks scan (2026-12-24). Registered per fingerprint; rules unchanged.
+41eaa7576cce61560371b4479e171bf89b04c052:deploy/app/check_skeleton_ef.py:uuid-credential:44
+41eaa7576cce61560371b4479e171bf89b04c052:deploy/app/check_skeleton_ef.py:uuid-credential:47
+d7d9946a4f8395fc01e5986f94a4867d25ccaf18:deploy-cf/test/smoke.mjs:uuid-credential:99
