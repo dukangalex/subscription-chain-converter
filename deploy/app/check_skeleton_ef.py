@@ -383,6 +383,29 @@ def _audit_singbox(sksb, label, body, failures):
         if dt and dt not in tags:
             failures.append(f"{label}: detour does not exist: "
                             f"{o.get('tag')}->{dt}")
+    # Every selector carries an explicit default naming a member
+    # (2026-12-26: implicit first-member defaults let clients
+    # fall back to REJECT / 默认代理 on 直连 / 远控工具).
+    _want = {"直连": "direct", "远控工具": "直连",
+             "AdBlock": "REJECT", "漏网之鱼": "默认代理"}
+    for o in obs:
+        if o.get("type") != "selector":
+            continue
+        if not o.get("default") or \
+                o["default"] not in (o.get("outbounds") or []):
+            failures.append(f"{label}: selector default missing "
+                            f"or not a member: {o.get('tag')} "
+                            f"default={o.get('default')}")
+        if o.get("tag") in _want and \
+                o.get("default") != _want[o["tag"]]:
+            failures.append(f"{label}: {o['tag']} default != "
+                            f"{_want[o['tag']]}: {o.get('default')}")
+    _direct = next((o for o in obs if o.get("tag") == "直连"), {})
+    if (_direct.get("outbounds") or [None])[0] != "direct" or \
+            "REJECT" not in (_direct.get("outbounds") or []):
+        failures.append(f"{label}: 直连 members not "
+                        f"[direct..., REJECT]: "
+                        f"{_direct.get('outbounds')}")
     endpoint_tags = {o.get("tag")
                      for o in cfg.get("endpoints") or []}
     for s in (cfg.get("dns") or {}).get("servers") or []:
