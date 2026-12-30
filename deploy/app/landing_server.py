@@ -39,7 +39,7 @@ BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
 GROUP_TYPES = {"selector", "urltest"}
 BUILTIN_TYPES = {"direct", "block", "dns"}
 PAGE_PORT = int(os.environ.get("SUBPAGE_PORT", "18081"))
-APP_VERSION = "1.3.44"
+APP_VERSION = "1.3.45"
 # ------------------------------------------------------------- URI -> node
 def _unq(s):
     return urllib.parse.unquote(s or "")
@@ -710,10 +710,44 @@ def parse_uri(line):
             elif node["network"] == "grpc" and doc.get("path"):
                 node["grpc-opts"] = {"grpc-service-name": doc["path"]}
             return node
+        if scheme == "ssr":
+            payload = _b64d(rest.split("#")[0]).decode()
+            main, _, query = payload.partition("/?")
+            parts = main.split(":")
+            if len(parts) < 6:
+                return None
+            params = {}
+            for kv in query.split("&"):
+                if "=" in kv:
+                    k, v = kv.split("=", 1)
+                    try:
+                        params[k] = _b64d(v).decode()
+                    except Exception:
+                        pass
+            def _dec(v):
+                try:
+                    return _b64d(v).decode()
+                except Exception:
+                    return v
+            node = {"name": params.get("remarks") or "ssr", "type": "ssr",
+                    "server": parts[0],
+                    "port": int(parts[1]) if parts[1].isdigit() else 8388,
+                    "protocol": parts[2], "cipher": parts[3],
+                    "obfs": parts[4],
+                    "password": _dec(":".join(parts[5:]))}
+            if params.get("obfsparam"):
+                node["obfs-param"] = params["obfsparam"]
+            if params.get("protoparam"):
+                node["protocol-param"] = params["protoparam"]
+            return node
         u = urllib.parse.urlparse(line)
         host, port = u.hostname, u.port
         name = _unq(u.fragment) or scheme
         q = urllib.parse.parse_qs(u.query)
+
+        def q1(key):
+            vs = q.get(key)
+            return vs[0] if vs else None
         if scheme == "vless":
             node = {"name": name, "type": "vless", "server": host,
                     "port": port or 443, "uuid": _unq(u.username or "")}
@@ -936,6 +970,51 @@ def parse_uri(line):
             if ka.isdigit() and int(ka) > 0:
                 node["persistent-keepalive"] = int(ka)
             return _wg_normalize(node)
+        if scheme in ("socks5", "socks", "socks5h"):
+            node = {"name": name, "type": "socks5", "server": host,
+                    "port": port or 1080}
+            if u.username:
+                node["username"] = _unq(u.username)
+            if u.password:
+                node["password"] = _unq(u.password)
+            if q1("udp") in ("1", "true"):
+                node["udp"] = True
+            return node
+        if scheme == "hysteria":
+            node = {"name": name, "type": "hysteria", "server": host,
+                    "port": port or 443}
+            if q1("protocol"):
+                node["protocol"] = q1("protocol")
+            auth = q1("auth") or _unq(u.username or "")
+            if auth:
+                node["auth-str"] = auth
+            if q1("peer") or q1("sni"):
+                node["sni"] = q1("peer") or q1("sni")
+            if q1("insecure") in ("1", "true"):
+                node["skip-cert-verify"] = True
+            for src, dst in (("upmbps", "up"), ("downmbps", "down")):
+                v = q1(src) or q1(dst)
+                if v and v.isdigit() and int(v) > 0:
+                    node[dst] = f"{int(v)} Mbps"
+            if q1("obfsParam") or q1("obfs"):
+                node["obfs"] = q1("obfsParam") or q1("obfs")
+            if q1("alpn"):
+                node["alpn"] = [q1("alpn")]
+            return node
+        if scheme == "naive":
+            node = {"name": name, "type": "naive", "server": host,
+                    "port": port or 443}
+            if u.username:
+                node["username"] = _unq(u.username)
+            if u.password:
+                node["password"] = _unq(u.password)
+            if q1("sni"):
+                node["sni"] = q1("sni")
+            if q1("protocol"):
+                node["protocol"] = q1("protocol")
+            if q1("udp") in ("1", "true"):
+                node["udp"] = True
+            return node
         if scheme in ("http", "https"):
             # HTTP(S) proxy endpoints are handed out as bare links
             # (https://host:port, optional userinfo and #name). Only
@@ -1038,6 +1117,38 @@ def sb_to_node(o):
         node["cipher"] = o.get("security") or "auto"
     if t in ("trojan", "anytls"):
         node["password"] = o.get("password")
+    if t == "socks":
+        node["type"] = "socks5"
+        if o.get("username"):
+            node["username"] = o["username"]
+        if o.get("password"):
+            node["password"] = o["password"]
+    if t in ("http", "naive"):
+        if o.get("username"):
+            node["username"] = o["username"]
+        if o.get("password"):
+            node["password"] = o["password"]
+    if t == "shadowtls":
+        if o.get("version"):
+            node["version"] = o["version"]
+        if o.get("password"):
+            node["password"] = o["password"]
+    if t == "hysteria":
+        if o.get("auth_str"):
+            node["auth-str"] = o["auth_str"]
+        if o.get("up_mbps"):
+            node["up"] = f"{o['up_mbps']} Mbps"
+        if o.get("down_mbps"):
+            node["down"] = f"{o['down_mbps']} Mbps"
+        if o.get("obfs"):
+            node["obfs"] = o["obfs"]
+    if t == "ssh":
+        if o.get("user"):
+            node["username"] = o["user"]
+        if o.get("password"):
+            node["password"] = o["password"]
+        if o.get("private_key"):
+            node["private-key"] = o["private_key"]
     if t == "shadowsocks":
         node["type"] = "ss"
         node["cipher"] = o.get("method")
@@ -3506,7 +3617,7 @@ footer a{color:#5eead4}
 <div class="hero-badge">SUBSCRIPTION CONVERTER · VPS端</div>
 <h1>订阅转换</h1>
 <p class="sub">把节点、订阅转成客户端能直接用的订阅链接，支持普通转换与链式代理。</p>
-<p class="note" style="text-align:center">支持输入：Shadowsocks、VMess、VLESS、Trojan、Hysteria2、TUIC、AnyTLS、Snell、GOST Relay、HTTP(S) 端点、WireGuard / WARP（.conf 或 wireguard:// 链接）、MASQUE（Mihomo YAML 节点或 WARP MASQUE 账号 JSON，仅输出 Mihomo）；也可整块粘贴 Clash YAML、sing-box JSON、base64 订阅。Quantumult X 不支持 WireGuard / MASQUE。</p>
+<p class="note" style="text-align:center">支持输入：Shadowsocks、SSR、VMess、VLESS、Trojan、Hysteria、Hysteria2、TUIC、AnyTLS、Snell、NaiveProxy、SOCKS5、GOST Relay、HTTP(S) 端点、WireGuard / WARP（.conf 或 wireguard:// 链接）、MASQUE（Mihomo YAML 节点或 WARP MASQUE 账号 JSON，仅输出 Mihomo）；也可整块粘贴 Clash YAML、sing-box JSON、base64 订阅。Quantumult X 不支持 WireGuard / MASQUE。</p>
 </header>
 
 <div class="card">
@@ -3583,7 +3694,7 @@ footer a{color:#5eead4}
 <p class="note">链式边界明示：链式全程入口到出口，IPv4 不绕入口。Loon 必须选「⛓ 链式代理」才是真链式，单独选「链式落地」会绕过入口、只走出口单跳。V2Ray 分享链接表达不了链式，/v/ 链式链接降级为出口节点的明文链接集，入口不参与。纯 IPv6 出口接 IPv4 目标只靠出口自带的 NAT64（节点自身的 dns / remote-dns-resolve / allowed-ips 等字段原样保留）；产物不注入公共 DNS64/NAT64，没有自有 NAT64 就不通，且不回落入口，IP 字面量 IPv4 也不通。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.44 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.45 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3820,7 +3931,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.44";
+  var CURVER="1.3.45";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
