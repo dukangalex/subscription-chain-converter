@@ -227,6 +227,21 @@ def _audit_clash(ls, sk, label, body, failures):
             if m not in gnames and m not in pnames and m not in BUILTINS:
                 failures.append(f"{label}: dangling group member "
                                 f"{g.get('name')}->{m}")
+    # Chain policy/function groups default to 默认代理 with
+    # 链式落地 kept as a member (2026-12-30 alignment); the
+    # 默认代理 group itself defaults to 链式落地.
+    _pol = [g for g in groups if g.get("name") != "默认代理"
+            and "默认代理" in (g.get("proxies") or [])
+            and "链式落地" in (g.get("proxies") or [])]
+    if len(_pol) < 20 or not all(
+            g["proxies"][0] == "默认代理"
+            and g.get("default-selected") == "默认代理"
+            for g in _pol):
+        failures.append(f"{label}: chain policy defaults != "
+                        f"默认代理: {[(g.get('name'), g.get('default-selected')) for g in _pol]}")
+    _dp = next((g for g in groups if g.get("name") == "默认代理"), {})
+    if (_dp.get("proxies") or [None])[0] != "链式落地":
+        failures.append(f"{label}: 默认代理 first != 链式落地")
     direct_rulesets, direct_domains = set(), set()
     for r in sk.get("rules") or []:
         parts = [p.strip() for p in str(r).split(",")]
@@ -400,6 +415,17 @@ def _audit_singbox(sksb, label, body, failures):
                 o.get("default") != _want[o["tag"]]:
             failures.append(f"{label}: {o['tag']} default != "
                             f"{_want[o['tag']]}: {o.get('default')}")
+    _pol = [o for o in obs if o.get("tag") != "默认代理"
+            and "默认代理" in (o.get("outbounds") or [])
+            and "链式落地" in (o.get("outbounds") or [])]
+    if len(_pol) < 19 or not all(
+            o["outbounds"][0] == "默认代理"
+            and o.get("default") == "默认代理" for o in _pol):
+        failures.append(f"{label}: chain policy defaults != "
+                        f"默认代理: {[(o.get('tag'), o.get('default')) for o in _pol]}")
+    _dp = next((o for o in obs if o.get("tag") == "默认代理"), {})
+    if _dp.get("default") != "链式落地":
+        failures.append(f"{label}: 默认代理 default != 链式落地")
     _direct = next((o for o in obs if o.get("tag") == "直连"), {})
     if (_direct.get("outbounds") or [None])[0] != "direct" or \
             "REJECT" not in (_direct.get("outbounds") or []):

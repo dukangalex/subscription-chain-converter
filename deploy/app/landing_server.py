@@ -39,7 +39,7 @@ BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
 GROUP_TYPES = {"selector", "urltest"}
 BUILTIN_TYPES = {"direct", "block", "dns"}
 PAGE_PORT = int(os.environ.get("SUBPAGE_PORT", "18081"))
-APP_VERSION = "1.3.46"
+APP_VERSION = "1.3.47"
 # ------------------------------------------------------------- URI -> node
 def _unq(s):
     return urllib.parse.unquote(s or "")
@@ -2903,8 +2903,14 @@ def _mark_chain_groups_clash(cfg):
             g["proxies"] = [EXIT_AUTO] + rest
             if "default-selected" in g:
                 g["default-selected"] = EXIT_AUTO
-        if name in _REGION_PRESELECT_GROUPS \
-                and "默认代理" in (g.get("proxies") or []):
+        if name != "默认代理" \
+                and "默认代理" in (g.get("proxies") or []) \
+                and EXIT_AUTO in (g.get("proxies") or []):
+            # Chain policy/function groups default to 默认代理
+            # (which itself defaults to 链式落地); 链式落地
+            # stays a member for per-group exit choice.
+            g["proxies"] = ["默认代理"] + [
+                m for m in g["proxies"] if m != "默认代理"]
             g["default-selected"] = "默认代理"
         if name == "远控工具" and isinstance(g.get("proxies"), list):
             # Remote-control tools default to a plain direct
@@ -2993,8 +2999,11 @@ def _mark_chain_groups_singbox(cfg):
             rest = [m for m in o["outbounds"] if m != EXIT_AUTO]
             o["outbounds"] = [EXIT_AUTO] + rest
             o["default"] = EXIT_AUTO
-        if tag in _REGION_PRESELECT_GROUPS \
-                and "默认代理" in (o.get("outbounds") or []):
+        if tag != "默认代理" \
+                and "默认代理" in (o.get("outbounds") or []) \
+                and EXIT_AUTO in (o.get("outbounds") or []):
+            o["outbounds"] = ["默认代理"] + [
+                m for m in o["outbounds"] if m != "默认代理"]
             o["default"] = "默认代理"
         if tag == "远控工具" and isinstance(o.get("outbounds"), list):
             o["outbounds"] = [m for m in o["outbounds"]
@@ -3694,7 +3703,7 @@ footer a{color:#5eead4}
 <p class="note">链式边界明示：链式全程入口到出口，IPv4 不绕入口。Loon 必须选「⛓ 链式代理」才是真链式，单独选「链式落地」会绕过入口、只走出口单跳。V2Ray 分享链接表达不了链式，/v/ 链式链接降级为出口节点的明文链接集，入口不参与。纯 IPv6 出口接 IPv4 目标只靠出口自带的 NAT64（节点自身的 dns / remote-dns-resolve / allowed-ips 等字段原样保留）；产物不注入公共 DNS64/NAT64，没有自有 NAT64 就不通，且不回落入口，IP 字面量 IPv4 也不通。</p>
 </div>
 
-<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.46 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
+<footer>这是 VPS端：运行在你自己的 VPS 上，订阅内容只保存在这台服务器，不经过任何第三方。<br>v1.3.47 · 仓库 <a href="https://github.com/dukangalex/subscription-chain-converter" target="_blank" rel="noopener">GitHub</a> · 频道 <a href="https://t.me/AngelaNexus" target="_blank" rel="noopener">Telegram @AngelaNexus</a></footer>
 </div>
 <script>
 function $(id){return document.getElementById(id)}
@@ -3931,7 +3940,7 @@ function attemptC(force){
 // file with the one built into this page; prompt only when newer.
 // The result is cached for a day; dismissing hides that version.
 (function(){
-  var CURVER="1.3.46";
+  var CURVER="1.3.47";
   var REPO="https://github.com/dukangalex/subscription-chain-converter";
   var KEY="conv_update_check";
   function ver(s){return String(s||"").trim().replace(/^v/,"").split(".").map(function(x){return parseInt(x,10)||0})}
